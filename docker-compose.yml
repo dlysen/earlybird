@@ -1,0 +1,153 @@
+# LaunchHunter dev stack on the NAS. The database is the shared ClaudeOS MariaDB
+# (192.168.100.79:3306, db earlybird_dev), not a container.
+# The hot-path engine belongs on a VPS near the builders for LIVE; this is for dev/PAPER.
+name: earlybird
+
+services:
+  redis:
+    image: redis:7-alpine
+    # Hot cache + pub/sub only: no persistence, so no bind mount (and no ACL issues).
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6382:6379"
+    mem_limit: 256m
+    cpu_shares: 512
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ---- app services: `sudo docker compose --profile app up -d --build` ----
+  # One Node image (infra/docker/app.Dockerfile) with a different command per service.
+  # Secrets come from .env (env_file); nothing is baked into an image (.dockerignore).
+  # Host networking: the shared MariaDB grants `earlybird` only to the LAN mask 192.168.100.%, and a
+  # bridge container connects from its Docker subnet (rejected: ER_HOST_NOT_PRIVILEGED). On the
+  # host network they connect from the NAS's own LAN address, like the dev processes did.
+  # Redis is reached on its loopback port 127.0.0.1:6382.
+  engine:
+    build: &app-build
+      context: .
+      dockerfile: infra/docker/app.Dockerfile
+    image: earlybird-app
+    working_dir: /app/apps/engine
+    network_mode: host
+    env_file: .env
+    environment:
+      REDIS_URL: redis://127.0.0.1:6382
+      FEED_DIR: /data/feed
+    volumes:
+      - feed:/data/feed
+      - signer-sock:/run/lh
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 768m
+    cpu_shares: 1024
+    restart: unless-stopped
+    profiles: ["app", "engine"]
+
+  api:
+    image: earlybird-app
+    build: *app-build
+    working_dir: /app/apps/api
+    network_mode: host
+    env_file: .env
+    environment:
+      REDIS_URL: redis://127.0.0.1:6382
+      # loopback only: the dashboard reaches it through the web service's proxy
+      API_HOST: 127.0.0.1
+      API_PORT: "8796"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 384m
+    cpu_shares: 512
+    restart: unless-stopped
+    profiles: ["app"]
+
+  telegram:
+    image: earlybird-app
+    build: *app-build
+    working_dir: /app/apps/telegram
+    network_mode: host
+    env_file: .env
+    environment:
+      REDIS_URL: redis://127.0.0.1:6382
+      LH_API_URL: http://127.0.0.1:8796
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    mem_limit: 192m
+    cpu_shares: 256
+    restart: unless-stopped
+    profiles: ["app"]
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+    image: earlybird-web
+    # LAN dashboard on :5179 (nginx listens there itself; host network so it can reach the
+    # loopback-only API)
+    network_mode: host
+    depends_on:
+      - api
+    mem_limit: 64m
+    cpu_shares: 256
+    restart: unless-stopped
+    profiles: ["app"]
+
+  # ---- signer: `sudo docker compose --profile live up -d --build signer` (Phase 7) ----
+  # The only process with the hot-wallet key. No network at all: it talks to the engine through a
+  # unix socket on the shared `signer-sock` volume. Gets ONLY its own variables (no env_file: .env
+  # also holds DB / Telegram secrets it has no business seeing). Keystore + passphrase are compose
+  # secrets from a folder OUTSIDE the SMB share (owner uid 1000, mode 700/600): see docs/phase-7.md.
+  signer:
+    build:
+      context: .
+      dockerfile: infra/docker/signer.Dockerfile
+    image: earlybird-signer
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      KEYSTORE_PATH: /run/secrets/hot_keystore
+      KEYSTORE_PASSWORD_FILE: /run/secrets/hot_keystore_password
+      SIGNER_EXPECTED_ADDRESS: ${HOT_WALLET_ADDRESS:-}
+      SIGNER_SOCKET: /run/lh/signer.sock
+      SIGNER_STATE_PATH: /var/lib/lh-signer/state.json
+      CHAIN_ID: ${CHAIN_ID:-56}
+      EXECUTOR_ADDRESS: ${EXECUTOR_ADDRESS:-}
+      COLD_WALLET: ${COLD_WALLET:-}
+      SIGNER_MAX_DAILY_VALUE_BNB: ${SIGNER_MAX_DAILY_VALUE_BNB:-0.1}
+      SIGNER_MAX_TIP_BNB: ${SIGNER_MAX_TIP_BNB:-0.0005}
+      SIGNER_MAX_REFUND_BNB: ${SIGNER_MAX_REFUND_BNB:-0.05}
+      SIGNER_MAX_USERS: ${SIGNER_MAX_USERS:-60}
+      SIGNER_MAX_GAS: ${SIGNER_MAX_GAS:-8000000}
+      SIGNER_MAX_GAS_PRICE_GWEI: ${SIGNER_MAX_GAS_PRICE_GWEI:-3}
+    secrets:
+      - hot_keystore
+      - hot_keystore_password
+    volumes:
+      - signer-sock:/run/lh
+      - signer-state:/var/lib/lh-signer
+    mem_limit: 128m
+    cpu_shares: 512
+    restart: unless-stopped
+    profiles: ["live"]
+
+secrets:
+  hot_keystore:
+    file: ${EARLYBIRD_SECRETS_DIR:-/volume2/earlybird-secrets}/hot-keystore.json
+  hot_keystore_password:
+    file: ${EARLYBIRD_SECRETS_DIR:-/volume2/earlybird-secrets}/hot-keystore.pass
+
+volumes:
+  feed:
+  signer-sock:
+  signer-state:

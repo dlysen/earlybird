@@ -1,0 +1,22 @@
+{
+  "name": "@lh/engine",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "record-fixtures": "tsx scripts/record-fixtures.ts",
+    "check-ownership": "tsx --env-file-if-exists=../../.env scripts/check-ownership.ts",
+    "check-launch": "tsx --env-file-if-exists=../../.env scripts/check-launch.ts",
+    "sim-trade": "tsx --env-file=../../.env scripts/sim-trade.ts",
+    "paper-smoke": "tsx --env-file=../../.env scripts/paper-smoke.ts"
+  },
+  "dependencies": {
+    "@lh/chain": "workspace:*",
+    "@lh/shared": "workspace:*",
+    "viem": "^2.21.0",
+    "tsx": "^4.19.0",
+    "@lh/db": "workspace:*",
+    "ioredis": "^5.4.0"
+  }
+}

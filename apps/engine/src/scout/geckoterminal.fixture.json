@@ -1,0 +1,194 @@
+{
+ "data": [
+  {
+   "id": "bsc_0x16b9a82891338f9ba80e2d6970fdda79d1eb0dae",
+   "type": "pool",
+   "attributes": {
+    "address": "0x16b9a82891338f9ba80e2d6970fdda79d1eb0dae",
+    "name": "USDT / WBNB",
+    "pool_created_at": "2021-07-15T07:20:16Z",
+    "reserve_in_usd": "13456831.0856",
+    "volume_usd": {
+     "m5": "587.7961641875",
+     "m15": "3390.3137582696",
+     "m30": "16172.7259476678",
+     "h1": "52406.3773617547",
+     "h6": "483941.029665611",
+     "h24": "2441955.56711093"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "bsc_0x55d398326f99059ff775485246999027b3197955",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "bsc_0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pancakeswap_v2",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "bsc_0x27002e9c969ac76e02bfcb4badcfc9ccd8e2a537",
+   "type": "pool",
+   "attributes": {
+    "address": "0x27002e9c969ac76e02bfcb4badcfc9ccd8e2a537",
+    "name": "AXIOM / WBNB",
+    "pool_created_at": "2026-05-12T14:58:02Z",
+    "reserve_in_usd": "9.8861",
+    "volume_usd": {
+     "m5": "0.0",
+     "m15": "0.0",
+     "m30": "0.0",
+     "h1": "0.0",
+     "h6": "1593721.89924225",
+     "h24": "1593721.89924225"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "bsc_0xfd47260744d404784495f5dfa337ca034e7135e0",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "bsc_0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pancakeswap_v2",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "bsc_0xf251a0d42504f11c6885b0e7d06f486c32e0c916",
+   "type": "pool",
+   "attributes": {
+    "address": "0xf251a0d42504f11c6885b0e7d06f486c32e0c916",
+    "name": "BBB / WBNB",
+    "pool_created_at": "2024-07-07T09:35:52Z",
+    "reserve_in_usd": "17.6667",
+    "volume_usd": {
+     "m5": "0.0",
+     "m15": "0.0",
+     "m30": "0.0",
+     "h1": "0.0",
+     "h6": "1.5251897839",
+     "h24": "1516893.05394384"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "bsc_0xa03a5459a189ccdba0e4c236165a875ae453f417",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "bsc_0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pancakeswap_v2",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "bsc_0xe6cb1a69b987e19dc517f16de9b31bc7fdbed09a",
+   "type": "pool",
+   "attributes": {
+    "address": "0xe6cb1a69b987e19dc517f16de9b31bc7fdbed09a",
+    "name": "Blip / USDT",
+    "pool_created_at": "2026-12-06T17:03:28Z",
+    "reserve_in_usd": "2190788.6657",
+    "volume_usd": {
+     "m5": "233348.90362654",
+     "m15": "1597663.21872176",
+     "m30": "3497793.98888345",
+     "h1": "7232029.81314294",
+     "h6": "47539640.3275663",
+     "h24": "125847805.495264"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "bsc_0xea659f889e629e9da13d252914f53cac14337777",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "bsc_0x55d398326f99059ff775485246999027b3197955",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pancakeswap_v2",
+      "type": "dex"
+     }
+    }
+   }
+  },
+  {
+   "id": "bsc_0x4b2fd01593c54c83a3d1af6e621f30dedf055e67",
+   "type": "pool",
+   "attributes": {
+    "address": "0x4b2fd01593c54c83a3d1af6e621f30dedf055e67",
+    "name": "MEMESTONK / USDT",
+    "pool_created_at": "2026-12-06T04:13:36Z",
+    "reserve_in_usd": "0.01998580495",
+    "volume_usd": {
+     "m5": "0.0",
+     "m15": "0.0",
+     "m30": "0.0",
+     "h1": "0.0",
+     "h6": "0.0",
+     "h24": "97396254.5533929"
+    }
+   },
+   "relationships": {
+    "base_token": {
+     "data": {
+      "id": "bsc_0xbad7c9c8d7682f81d12ba18e5a849aaac0d57777",
+      "type": "token"
+     }
+    },
+    "quote_token": {
+     "data": {
+      "id": "bsc_0x55d398326f99059ff775485246999027b3197955",
+      "type": "token"
+     }
+    },
+    "dex": {
+     "data": {
+      "id": "pancakeswap_v2",
+      "type": "dex"
+     }
+    }
+   }
+  }
+ ]
+}

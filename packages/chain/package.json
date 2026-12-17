@@ -1,0 +1,17 @@
+{
+  "name": "@lh/chain",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./abi/earlyBird": "./src/abi/earlyBird.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "verify-addresses": "tsx --env-file-if-exists=../../.env src/scripts/verify-addresses.ts"
+  },
+  "dependencies": {
+    "@lh/shared": "workspace:*",
+    "viem": "^2.21.0"
+  }
+}

@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+data
+secrets
+@eaDir
+**/@eaDir
+.git
+**/dist

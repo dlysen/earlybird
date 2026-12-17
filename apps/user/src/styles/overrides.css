@@ -1,0 +1,64 @@
+/* ==========================================================================
+   LaunchHunter — app-level CSS on top of Lumen (lumen.css stays as Lumen ships it)
+   1. bundled font (CSP allows no Google Fonts)
+   2. responsive widths: Lumen is a 480px phone column; we widen it on tablets and switch
+      to a sidebar + top bar desktop layout from 1024px (lg)
+   3. small LaunchHunter components (status tones, data tables, sidebar)
+   ========================================================================== */
+
+/* 1. Font: Plus Jakarta Sans, self-hosted through @fontsource-variable */
+:root {
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --sidebar-w: 280px;
+}
+
+/* 2a. Tablets: a wider column than Lumen's phone width (header, tab bar, sheets follow --app-width) */
+@media (min-width: 640px) {
+  :root { --app-width: 720px; }
+}
+
+/* 2b. Desktop: full-width shell with a fixed sidebar. Mobile header, tab bar and drawer are hidden
+   in markup with lg:hidden; overlays (sheets, toasts) keep a 520px centered column. */
+@media (min-width: 1024px) {
+  :root { --app-width: 520px; }
+  .app { max-width: none; box-shadow: none; }
+  .th-main { padding-left: var(--sidebar-w); }
+  .page { padding-bottom: 40px; }
+  .toast-root { bottom: 24px; }
+}
+
+@layer components {
+  /* Desktop sidebar */
+  .th-sidebar { @apply fixed inset-y-0 left-0 z-40 hidden w-(--sidebar-w) flex-col border-r border-line bg-surface lg:flex; }
+  .th-sidebar .menu-link { @apply py-2 text-[13.5px]; }
+  .th-sidebar .menu-link .icon-box { @apply size-8 rounded-xl bg-transparent text-muted; }
+  .th-sidebar .menu-link.is-active .icon-box { @apply bg-brand text-on-brand shadow-glow; }
+  .th-sidebar .menu-link .tag { @apply px-1.5 py-0 text-[10px] opacity-70; }
+  .th-sidebar .menu-link { @apply gap-2.5; }
+  .th-nav-label { @apply px-3 pb-1 pt-4 text-[10.5px] font-bold uppercase tracking-[.14em] text-muted; }
+
+  /* Desktop top bar */
+  .th-topbar { @apply sticky top-0 z-30 hidden h-16 items-center gap-3 border-b border-line bg-canvas/85 px-8 backdrop-blur-xl lg:flex; }
+
+  /* Content width + spacing (sections in Lumen are px-4; on desktop the page gets its own gutter) */
+  .th-content { @apply mx-auto w-full max-w-[1280px] lg:px-4 lg:pt-4; }
+
+  /* Status tones (Lumen leaves status colors to Tailwind's palette; these keep them consistent) */
+  .tone-ok { @apply bg-emerald-500/12 text-emerald-600 dark:text-emerald-400; }
+  .tone-warn { @apply bg-amber-400/18 text-amber-700 dark:text-amber-300; }
+  .tone-danger { @apply bg-rose-500/12 text-rose-600 dark:text-rose-400; }
+  .tone-info { @apply bg-sky-500/12 text-sky-600 dark:text-sky-400; }
+  .tone-brand { @apply bg-brand/12 text-brand; }
+  .tone-neutral { @apply bg-surface-2 text-muted; }
+  .status-pill { @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-bold; }
+  .status-pill::before { content: ""; @apply size-1.5 rounded-full bg-current; }
+
+  /* Data table for desktop; on phones pages render lists instead */
+  .th-table { @apply w-full text-[13.5px]; }
+  .th-table th { @apply border-b border-line px-4 py-2.5 text-left text-[11px] font-bold uppercase tracking-[.1em] text-muted; }
+  .th-table td { @apply border-b border-line/70 px-4 py-3 align-middle; }
+  .th-table tr:last-child td { @apply border-b-0; }
+
+  .num { font-variant-numeric: tabular-nums; }
+}

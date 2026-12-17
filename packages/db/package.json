@@ -1,0 +1,19 @@
+{
+  "name": "@lh/db",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "migrate": "tsx --env-file-if-exists=../../.env src/migrate-cli.ts",
+    "sync-mariadb": "tsx src/sync-mariadb.ts",
+    "smoke": "tsx --env-file-if-exists=../../.env src/smoke.ts"
+  },
+  "dependencies": {
+    "@lh/shared": "workspace:*",
+    "drizzle-orm": "^0.38.0",
+    "mysql2": "^3.11.0"
+  }
+}

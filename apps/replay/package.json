@@ -1,0 +1,18 @@
+{
+  "name": "@lh/replay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "collect": "tsx --env-file-if-exists=../../.env src/collect.ts",
+    "report": "tsx --env-file-if-exists=../../.env src/report.ts",
+    "redflags": "tsx --env-file-if-exists=../../.env src/redflag-study.ts",
+    "risk": "tsx --env-file-if-exists=../../.env src/risk-study.ts"
+  },
+  "dependencies": {
+    "@lh/db": "workspace:*",
+    "@lh/shared": "workspace:*",
+    "tsx": "^4.19.0",
+    "viem": "^2.21.0"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "launchhunter",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p packages/shared && tsc -p packages/chain && tsc -p packages/db && tsc -p apps/engine && tsc -p apps/api && tsc -p apps/telegram && tsc -p apps/signer && tsc -p apps/replay && tsc -p apps/web",
+    "test": "vitest run",
+    "engine": "pnpm --filter @lh/engine start",
+    "db:migrate": "pnpm --filter @lh/db migrate",
+    "db:sync-mariadb": "pnpm --filter @lh/db sync-mariadb",
+    "addresses:verify": "pnpm --filter @lh/chain verify-addresses"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "turbo": "^2.3.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
