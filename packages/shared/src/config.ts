@@ -87,6 +87,13 @@ export const configSchema = z.object({
   RED_FLAG_LEARN_NAMES: bool(false),
   /** a TRAPPED token whose code still refuses a fresh wallet's sell: flag that bytecode (same template, new wallet) */
   RED_FLAG_LEARN_CODE: bool(true),
+  /** learn address-suffix flags from our own losses (net loss + many trapped tokens), checked hourly */
+  RED_FLAG_LEARN_SUFFIX: bool(true),
+  RED_FLAG_SUFFIX_DAYS: num(7),
+  /** distinct tokens a suffix needs before it can be judged */
+  RED_FLAG_SUFFIX_MIN_TOKENS: num(20),
+  /** share of its tokens that trapped a position, in % */
+  RED_FLAG_SUFFIX_MIN_TRAPPED_PCT: num(25),
   /** contract source not verified on BscScan = red flag (needs BSCSCAN_API_KEY; API errors never block) */
   RED_FLAG_UNVERIFIED: bool(true),
   /** Red flags block entries. false = flags are still matched, logged, counted and learned, but nothing is

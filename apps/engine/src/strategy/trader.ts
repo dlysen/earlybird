@@ -76,9 +76,9 @@ export type LiveEntry = {
   slippageBps: number;
   head(): bigint;
   /** `gas` = an exact limit (Scout pre-flight); else `gasHint` (the round-trip sim's gas) sizes it. */
-  buy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint; gas?: bigint; gasHint?: GasHint }): Promise<Fill>;
+  buy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint; gas?: bigint; gasHint?: GasHint; only?: Address }): Promise<Fill>;
   /** The exact guarded buy as a simulation (nothing sent): reverts here = it would revert on-chain. */
-  simulateBuy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint }): Promise<BuySim>;
+  simulateBuy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint; only?: Address }): Promise<BuySim>;
   /** A live buy that did not fill (for alerts). */
   onFail(text: string): void;
   /** Why the hot wallet can't afford this buy and still keep its gas reserve for exits (null = it can). */

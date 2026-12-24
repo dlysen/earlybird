@@ -89,7 +89,35 @@ export const TradeSizesCommand = z.object({
   sizes: TradeSizes,
 });
 
-export const EngineCommand = z.union([ScoutBuyCommand, ExitModeCommand, SellOrderCommand, TradeSizesCommand, SellCommand]);
+/**
+ * Admin sweep from the hot wallet to the COLD wallet (dashboard only). The destination is never part
+ * of the command: the engine always sends to COLD_WALLET_ADDRESS and the signer refuses anything else.
+ * `amount` is in wei / token units as a decimal string, or 'all' (BNB: all above gas and the exit reserve).
+ */
+export const SweepCommand = z.object({
+  ...base,
+  cmd: z.literal('sweep'),
+  asset: z.enum(['bnb', 'token']),
+  token: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
+  amount: z.union([z.literal('all'), z.string().regex(/^[1-9][0-9]{0,40}$/)]),
+});
+
+/**
+ * A member's signed request: the bot buys `token` for `user` only, sized by their on-chain risk share,
+ * LIVE through buyFor (never paper). The engine verifies the EIP-712 signature (@lh/chain memberBuy.ts).
+ */
+const hexAddr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
+export const UserBuyCommand = z.object({
+  ...base,
+  cmd: z.literal('user-buy'),
+  user: hexAddr,
+  token: hexAddr,
+  nonce: z.string().regex(/^[0-9]{1,30}$/),
+  deadline: z.number().int().positive(),
+  signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/),
+});
+
+export const EngineCommand = z.union([ScoutBuyCommand, ExitModeCommand, SellOrderCommand, TradeSizesCommand, SweepCommand, UserBuyCommand, SellCommand]);
 export type EngineCommand = z.infer<typeof EngineCommand>;
 export type EngineCommandIn = z.input<typeof EngineCommand>;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;

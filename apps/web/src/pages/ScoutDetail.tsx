@@ -1,4 +1,7 @@
 // One Scout token: every gate against its threshold, trends, research, and the manual buy.
+import { OwnBuyCard } from '../components/OwnBuyCard';
+import { ShareBuyCard } from '../components/ShareBuyCard';
+import { useRole } from '../wallet/role';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BadgeCheck, RefreshCw, Search, ShoppingCart } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -236,7 +239,18 @@ function FaceCard({ t }: { t: ScoutToken }) {
  * Manual buy: amount → one-time code → type code + BUY. The engine re-checks the token before it buys.
  * Any status but removed / rugged can be bought by hand (a hunch); the sell sim, taxes and caps still apply.
  */
-export function BuyCard({ t, meta, heldId }: { t: ScoutToken; meta: ScoutMeta | undefined; heldId: string | null }) {
+/** Admin: the bot's Scout buy (API token). Members: their own PancakeSwap swap, at their own risk. */
+export function BuyCard(props: { t: ScoutToken; meta: ScoutMeta | undefined; heldId: string | null }) {
+  if (useRole().isAdmin) return <BotBuyCard {...props} />;
+  return (
+    <div className="space-y-3">
+      <ShareBuyCard t={props.t} />
+      <OwnBuyCard t={props.t} />
+    </div>
+  );
+}
+
+function BotBuyCard({ t, meta, heldId }: { t: ScoutToken; meta: ScoutMeta | undefined; heldId: string | null }) {
   const why = useWhy();
   const qc = useQueryClient();
   const { toast } = useUi();

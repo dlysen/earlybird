@@ -23,7 +23,7 @@ Every tx is re-checked by the signer, assuming the engine may be compromised. Al
    buy/sell tax and round-trip caps within the signer's own limits; deadline block and minOut set;
    tip ≤ `SIGNER_MAX_TIP_BNB`.
 2. `sell` / `emergencySell` with value 0. 3. `withdraw` (the contract only pays the cold wallet).
-4. A plain BNB transfer to `COLD_WALLET` (profit sweep).
+4. A plain BNB transfer to `COLD_WALLET_ADDRESS` (profit sweep).
 
 Always: fixed chain id, legacy or EIP-1559 only (no EIP-7702 authorization lists, no blobs), gas
 limit and gas price caps, 30 signatures/minute, one signature at a time. No message signing at all.
@@ -57,7 +57,7 @@ limit and gas price caps, 30 signatures/minute, one signature at a time. No mess
 Live only when ALL hold (`packages/shared/src/live.ts`):
 1. `MODE=LIVE` in the engine env (restart to change);
 2. boot checks pass (`apps/engine/src/execution/liveGate.ts`, retried every 60 s): node on `CHAIN_ID`,
-   signer reachable and holding `HOT_WALLET_ADDRESS`, `EXECUTOR_ADDRESS` owned by it with `COLD_WALLET`,
+   signer reachable and holding `HOT_WALLET_ADDRESS`, `EXECUTOR_ADDRESS` owned by it with `COLD_WALLET_ADDRESS`,
    `LIVE_SIZE_BNB` <= `MAX_BNB_PER_TRADE`, at least one builder endpoint;
 3. armed from the dashboard (Settings → LIVE trading): step 1 issues a 6-character code (120 s, one try),
    step 2 needs that code plus the exact phrase `GO LIVE`; both steps API_TOKEN-protected and audited;

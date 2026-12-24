@@ -1,3 +1,4 @@
+import { DEMO_LANES } from '@lh/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { LaunchCheck, LaunchLite } from '../risk/launchChecks';
 import { Guards } from '../guards';
@@ -96,6 +97,11 @@ describe('paper trader shadow lanes', () => {
     await t.run('5', C({ lp: 'dev-held' }));
     expect(t.verdicts.filter((v) => v.launchId === '5')).toHaveLength(1);
   });
+});
+
+it('every demo lane is a real shadow lane', () => {
+  const names = SHADOW_LANES.map((l) => l.name);
+  for (const l of DEMO_LANES) expect(names).toContain(l);
 });
 
 describe('LIVE entries', () => {

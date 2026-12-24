@@ -93,6 +93,49 @@ describe('ScoutBuyer LIVE pre-flight', () => {
   });
 });
 
+describe('ScoutBuyer member buys', () => {
+  const MEMBER = '0x7D70faa7598b12EbF8ded77B44787cF22dE3B029' as const;
+  it('buys LIVE for that member only, with automatic exits even when Scout exits are manual', async () => {
+    const { live, sent } = liveStub({ ok: true, gasUsed: 557_000n, gas: 774_100n });
+    const s = setup({ live, mode: 'manual' });
+    const r = await s.buyer.buy(TOKEN, 0.005, 'manual', 'member 0x7d70', MEMBER);
+    expect(r.ok).toBe(true);
+    expect(sent[0]).toMatchObject({ only: MEMBER });
+    expect((live.simulateBuy as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ only: MEMBER });
+    expect(s.m.list()[0]).toMatchObject({ exitMode: 'auto', mode: 'LIVE' });
+  });
+
+  it('refuses Failed tokens (Passing and Watching only)', async () => {
+    const { live, sent } = liveStub({ ok: true, gasUsed: 1n, gas: 1n });
+    const s = setup({ live, row: { status: 'failed', failedGate: 'trading', failReason: 'low volume' } });
+    const r = await s.buyer.buy(TOKEN, 0.005, 'manual', 'member', MEMBER);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/Passing and Watching tokens only/);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('opens its own position even while the bot or another member holds the token, outside the open cap', async () => {
+    const { live } = liveStub({ ok: true, gasUsed: 1n, gas: 1n });
+    const s = setup({ live, cfg: { maxOpen: 1 } });
+    expect((await s.buyer.buy(TOKEN, 0.005, 'manual', 'admin')).ok).toBe(true); // the bot's own
+    expect((await s.buyer.buy(TOKEN, 0.005, 'manual', 'admin')).message).toMatch(/already holding/); // the bot: still one
+    expect((await s.buyer.buy(TOKEN, 0.005, 'manual', 'member 1', MEMBER)).ok).toBe(true);
+    const OTHER = '0x1111111111111111111111111111111111111111' as const;
+    expect((await s.buyer.buy(TOKEN, 0.005, 'manual', 'member 2', OTHER)).ok).toBe(true);
+    const list = s.m.list();
+    expect(list).toHaveLength(3);
+    expect(list.filter((p) => p.member).map((p) => p.member)).toEqual([MEMBER.toLowerCase(), OTHER]);
+    expect(s.m.ownCount).toBe(1);
+  });
+
+  it('never fills on paper', async () => {
+    const s = setup({ mode: 'auto' });
+    const r = await s.buyer.buy(TOKEN, 0.005, 'manual', 'member', MEMBER);
+    expect(r).toEqual({ ok: false, message: 'member buys are LIVE only, and Scout is on paper now' });
+    expect(s.m.list()).toHaveLength(0);
+  });
+});
+
 describe('ScoutBuyer', () => {
   it('buys a passing token on paper and opens a scout position with the current exit mode', async () => {
     const { buyer, m, spent } = setup({ mode: 'auto' });

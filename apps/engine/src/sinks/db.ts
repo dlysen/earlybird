@@ -1,4 +1,6 @@
 import { createDb, createPool, schema } from '@lh/db';
+import type { EbEventRow } from '../users/events';
+import type { SuffixStat } from '../risk/learnSuffix';
 import type { Address, DbConfig, LaunchEvent } from '@lh/shared';
 import { and, gte, isNull, sql } from '@lh/db';
 import type { OwnershipUpdate } from '../risk/ownership';
@@ -252,7 +254,7 @@ export class DbSink {
       peakMultiple: Number.isFinite(p.peakMultiple) ? p.peakMultiple : null,
       rungsHit: p.rungsHit,
       exitReason: p.exitReason,
-      tpPlan: p.sellOrders?.length || p.decimals !== undefined ? { decimals: p.decimals ?? null, orders: p.sellOrders ?? [], priceUsd: p.priceUsd ?? null } : null,
+      tpPlan: p.sellOrders?.length || p.decimals !== undefined || p.lotIds?.length || p.member ? { decimals: p.decimals ?? null, orders: p.sellOrders ?? [], priceUsd: p.priceUsd ?? null, ...(p.lotIds?.length && { lotIds: p.lotIds }), ...(p.member && { member: p.member }) } : null,
       openedAt: new Date(p.openedAt),
       closedAt: p.closedAt ? new Date(p.closedAt) : null,
       realizedPnl: p.status === 'open' ? null : (p.proceedsWei - p.costWei - p.gasWei).toString(),
@@ -352,6 +354,34 @@ export class DbSink {
   async configValue(key: string): Promise<unknown> {
     const rows = await this.db.select().from(schema.config).where(sql`${schema.config.key} = ${key}`).limit(1);
     return rows[0]?.value ?? null;
+  }
+
+  /** Per 4-hex token suffix: our closed/trapped positions over `days` (all lanes), for the suffix learner. */
+  async suffixStats(days: number): Promise<SuffixStat[]> {
+    const [rows] = (await this.db.execute(sql`
+      select lower(right(token, 4)) sfx, count(distinct token) tokens, count(*) positions,
+             cast(coalesce(sum(realized_pnl), 0) as char) pnl,
+             count(distinct case when status = 'trapped' then token end) trapped
+      from positions
+      where status in ('closed', 'trapped') and opened_at > utc_timestamp() - interval ${days} day
+      group by sfx`)) as unknown as [{ sfx: string; tokens: number | string; positions: number | string; pnl: string; trapped: number | string }[]];
+    return rows.map((r) => ({ suffix: r.sfx, tokens: Number(r.tokens), positions: Number(r.positions), pnlWei: BigInt(String(r.pnl).split('.')[0] || '0'), trappedTokens: Number(r.trapped) }));
+  }
+
+  /** Every suffix that has a flag row, enabled or not. */
+  async flaggedSuffixes(): Promise<Set<string>> {
+    const rows = await this.db.select({ v: schema.redFlags.value }).from(schema.redFlags).where(sql`${schema.redFlags.kind} = 'suffix'`);
+    return new Set(rows.map((r) => r.v.toLowerCase()));
+  }
+
+  /** EarlyBird executor events (eb_events); a re-scanned log is ignored by its primary key. */
+  async writeEbEvents(rows: EbEventRow[]): Promise<void> {
+    for (let i = 0; i < rows.length; i += 500) await this.db.insert(schema.ebEvents).ignore().values(rows.slice(i, i + 500));
+  }
+
+  /** Upsert a `config` row (engine-owned keys such as the user index). */
+  async setConfigValue(key: string, value: unknown, by = 'engine'): Promise<void> {
+    await this.db.insert(schema.config).values({ key, value, updatedBy: by }).onDuplicateKeyUpdate({ set: { value, updatedBy: by, updatedAt: new Date() } });
   }
 
   /** Open positions (paper and live) to resume after a restart. */
@@ -814,10 +844,12 @@ export function riskRow(f: RiskFeatures, source: 'live' | 'backfill') {
 }
 
 /** positions.tp_plan → Scout sell orders and token decimals (saved by savePosition). */
-function planOf(v: unknown): { sellOrders?: SellOrder[]; decimals?: number } {
+function planOf(v: unknown): { sellOrders?: SellOrder[]; decimals?: number; lotIds?: string[]; member?: `0x${string}` } {
   if (!v || typeof v !== 'object') return {};
-  const o = v as { decimals?: unknown; orders?: unknown };
+  const o = v as { decimals?: unknown; orders?: unknown; lotIds?: unknown; member?: unknown };
   return {
+    ...(Array.isArray(o.lotIds) && o.lotIds.length > 0 && { lotIds: o.lotIds.map(String) }),
+    ...(typeof o.member === 'string' && /^0x[0-9a-f]{40}$/.test(o.member) && { member: o.member as `0x${string}` }),
     ...(typeof o.decimals === 'number' && { decimals: o.decimals }),
     ...(Array.isArray(o.orders) && o.orders.length > 0 && { sellOrders: o.orders as SellOrder[] }),
   };

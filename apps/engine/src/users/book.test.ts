@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bnbToUsdt, byAddress, minTokensPerUsdt, planLots, usdtToBnb, type Candidate } from './book';
+import { UserBook, type UserBookOptions } from './book';
 import type { Address } from 'viem';
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address;
@@ -69,5 +70,52 @@ describe('pricing', () => {
   it('never returns 0 (the contract refuses a missing price floor)', () => {
     expect(minTokensPerUsdt(0n, U(1), price, 1500)).toBe(1n);
     expect(minTokensPerUsdt(U(1), 0n, price, 1500)).toBe(1n);
+  });
+});
+
+describe('UserBook durable index', () => {
+  const U1 = '0x1111111111111111111111111111111111111111';
+  const U2 = '0x2222222222222222222222222222222222222222';
+  // fake client: AccountSet logs only exist in the blocks we list; head is fixed
+  const client = (head: bigint, logs: { block: bigint; user: string }[], calls: { from: bigint; to: bigint }[]) =>
+    ({
+      getBlockNumber: async () => head,
+      getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+        calls.push({ from: fromBlock, to: toBlock });
+        return logs.filter((l) => l.block >= fromBlock && l.block <= toBlock).map((l) => ({ args: { user: l.user } }));
+      },
+    }) as never;
+  const opts = (c: never, store?: UserBookOptions['store']) => ({
+    client: c, executor: U1 as `0x${string}`, wbnb: U2 as `0x${string}`, deployBlock: 100n,
+    limits: { maxUsers: 10, maxUsdtWei: 10n ** 21n, maxLots: 2 }, refreshSec: 5, log: () => {}, logChunk: 50n, store,
+  });
+  const index = (b: UserBook) => (b as unknown as { index(): Promise<void> }).index();
+
+  it('resumes from the saved block and keeps saved users (no rescan of pruned history)', async () => {
+    const calls: { from: bigint; to: bigint }[] = [];
+    const saves: { users: string[]; scannedTo: string }[] = [];
+    const b = new UserBook(opts(client(1000n, [{ block: 950n, user: U2 }], calls), {
+      load: async () => ({ users: [U1], scannedTo: '900' }),
+      save: async (v) => void saves.push(v),
+    }));
+    await index(b);
+    expect(calls[0]!.from).toBe(901n);
+    expect(b.summary().users).toBe(2);
+    expect(saves.at(-1)).toEqual({ users: [U1, U2], scannedTo: '1000' });
+  });
+
+  it('starts at the deploy block when nothing is saved', async () => {
+    const calls: { from: bigint; to: bigint }[] = [];
+    const b = new UserBook(opts(client(200n, [{ block: 120n, user: U1 }], calls), { load: async () => null, save: async () => {} }));
+    await index(b);
+    expect(calls[0]!.from).toBe(100n);
+    expect(b.summary().users).toBe(1);
+  });
+
+  it('a DB error on load stops the scan (retried next tick), never a blind rescan from deploy', async () => {
+    const calls: { from: bigint; to: bigint }[] = [];
+    const b = new UserBook(opts(client(200n, [], calls), { load: async () => { throw new Error('db down'); }, save: async () => {} }));
+    await expect(index(b)).rejects.toThrow('db down');
+    expect(calls).toHaveLength(0);
   });
 });

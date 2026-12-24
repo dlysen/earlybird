@@ -38,7 +38,7 @@ const ROUTER = parseAbi(['function swapExactETHForTokens(uint256,address[],addre
 const PAGE_USER = (process.env.PAGE_USER ?? userA!.address) as Address;
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === 'deploy') {
-  const art = JSON.parse(readFileSync(new URL('../../../../../chain/out/EarlyBirdExecutor.sol/EarlyBirdExecutor.json', import.meta.url), 'utf8'));
+  const art = JSON.parse(readFileSync(`${process.env.CHAIN_DIR ?? '/volume2/BlockChain/chain'}/out/EarlyBirdExecutor.sol/EarlyBirdExecutor.json`, 'utf8') /* chain/ moved 2026-12-19; Mac: CHAIN_DIR=/Volumes/BlockChain/chain */);
   const hash = await wallet(ownerA).deployContract({
     abi: art.abi,
     bytecode: art.bytecode.object,

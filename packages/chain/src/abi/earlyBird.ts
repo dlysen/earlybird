@@ -12,6 +12,9 @@ export const EB_EXECUTOR_ABI = parseAbi([
   'function buyFor(BuyParams p, address[] users) payable returns (uint256 lotId)',
   'function sellLot(uint256 lotId, uint16 bps, uint256 minUsdtOut) returns (uint256 usdtOut)',
   'function refundGas(address user) payable',
+  // owner (dashboard → owner wallet)
+  'function setPaused(bool p)',
+  'function setFeePerTrade(uint256 fee)',
   // users
   'function configure(uint16 riskBps, uint16 maxTradesPerDay)',
   'function setActive(bool active)',
@@ -35,6 +38,8 @@ export const EB_EXECUTOR_ABI = parseAbi([
   'function nextTradeSize(address user) view returns (uint256 amount, uint8 skip)',
   'function accounts(address user) view returns (uint16 riskBps, uint16 maxTradesPerDay, uint16 tradesInWindow, uint40 windowStart, uint40 lastBuy, bool active, uint128 gasCredit, uint64 trades)',
   'function claimable(address user) view returns (uint256)',
+  'function totalClaimable() view returns (uint256)',
+  'function MAX_FEE_PER_TRADE() view returns (uint256)',
   'function ADMIN_DELAY() view returns (uint256)',
   'function MAX_DAILY_RISK_BPS() view returns (uint32)',
   'function pendingRoles() view returns (address operator, address keeper, uint64 eta)',

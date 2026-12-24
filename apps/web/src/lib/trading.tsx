@@ -60,6 +60,8 @@ export function ProfileBadge({ profile, exitMode }: { profile: string | null; ex
 /** "take-profit: 2.10x ≥ 2x" → "Take profit" + detail. */
 export function exitLabel(reason: string | null): { label: string; detail: string } {
   if (!reason) return { label: '–', detail: '' };
+  // trapped first, then sold by the recovery sweep: not somebody's manual sell
+  if (reason.startsWith('manual: recovery')) return { label: 'Recovered (was trapped)', detail: reason.slice('manual: recovery:'.length).trim() };
   const [head = '', ...rest] = reason.split(':');
   const label = { 'take-profit': 'Take profit', 'stop-loss': 'Stop loss', trailing: 'Trailing stop', time: 'Time exit', emergency: 'Emergency', manual: 'Manual', order: 'Sell order', trapped: 'Trapped' }[head] ?? head;
   return { label, detail: rest.join(':').trim() };

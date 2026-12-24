@@ -170,10 +170,10 @@ describe('PositionManager.revive (trapped-position recovery)', () => {
   it('sells what is left of a TRAPPED position and closes it with the proceeds', async () => {
     const { m, p, trades, closed } = setup();
     p.status = 'trapped'; // as if its sells had failed
-    m['open'].delete(TOKEN);
+    m['open'].delete(p.id);
     expect(m.revive({ ...p, status: 'open' }, 1n, 'x')).toMatch(/only a TRAPPED/);
     expect(m.revive(p, 500n * E18, 'token sells again')).toBeNull();
-    expect(m.revive(p, 500n * E18, 'again')).toMatch(/only a TRAPPED|already held/);
+    expect(m.revive(p, 500n * E18, 'again')).toMatch(/only a TRAPPED|already open/);
     await tick();
     await m.onHead(2n);
     const sell = trades.find((t) => t.side === 'sell')!;
@@ -209,5 +209,52 @@ describe('honest paper (sniper-bait pools)', () => {
     for (const b of [2n, 50n, 200n]) await m.onHead(b);
     expect(p.assumedPullAt).toBeUndefined();
     expect(p.status).toBe('open');
+  });
+});
+
+describe('several positions in one token (one per lot: member buys at different times)', () => {
+  const open2 = (m: PositionManager, member?: Address) =>
+    m.openFrom(
+      { launchId: 'l1', token: TOKEN, pair: PAIR, symbol: 'TST', profile: 'scout' as never, sizeWei: E18 / 100n, entryQuote: 10n * E18, block: 5n, ...(member && { member }) },
+      { ok: true, qty: 500n * E18, bnbBack: E18 / 101n, buyTaxBps: 0, sellTaxBps: 0, roundTripBps: 100, gasBuy: 100_000, gasSell: 100_000 },
+    );
+  const MEMBER = '0x7d70faa7598b12ebf8ded77b44787cf22de3b029' as Address;
+
+  it('keeps both open; a sell of one leaves the other untouched', async () => {
+    const { m, p, trades } = setup();
+    const q = open2(m, MEMBER);
+    expect(m.openCount).toBe(2);
+    expect(m.ownCount).toBe(1); // the member buy is not the bot's own
+    expect(m.holds(TOKEN)).toBe(true);
+    expect(q.member).toBe(MEMBER);
+    expect(m.manualSell(q.id, 100, false, 'test')).toBeNull();
+    await tick();
+    await m.onHead(6n);
+    const sells = trades.filter((t) => t.side === 'sell');
+    expect(sells).toHaveLength(1);
+    expect(sells[0]!.positionId).toBe(q.id);
+    expect(q.status).toBe('closed');
+    expect(p.status).toBe('open');
+    expect(m.holds(TOKEN)).toBe(true);
+    expect(m.holds(TOKEN, true)).toBe(true);
+  });
+
+  it('a token emergency (LP pulled) sells every position in it', async () => {
+    const { m, p } = setup();
+    const q = open2(m, MEMBER);
+    m.flag(TOKEN, 'LP pulled');
+    await m.onHead(6n); // decided
+    await m.onHead(7n); // filled
+    expect(p.status).toBe('closed');
+    expect(q.status).toBe('closed');
+    expect(m.holds(TOKEN)).toBe(false);
+  });
+
+  it('holds(token, own) ignores member positions', () => {
+    const { m, p } = setup();
+    open2(m, MEMBER);
+    m['open'].delete(p.id);
+    expect(m.holds(TOKEN)).toBe(true);
+    expect(m.holds(TOKEN, true)).toBe(false);
   });
 });

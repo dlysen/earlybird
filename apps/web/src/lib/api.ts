@@ -106,7 +106,24 @@ export type LiveStatus = {
   coldBalanceBnb?: number | null;
   reserveBnb?: number | null;
   builders: Record<string, BuilderSummary>;
+  /** what the executor contract holds (engines from 2026-12-17 on) */
+  assets?: ContractAssets | null;
 };
+
+export type ContractAssets = {
+  bnb: number;
+  usdt: number;
+  claimableUsdt: number;
+  openLots: number;
+  lotCount: number;
+  paused: boolean;
+  feePerTradeBnb: number;
+  maxFeePerTradeBnb: number;
+  owner: string;
+  readAt: number;
+};
+
+export type SweepBody = { asset: 'bnb'; amount: string } | { asset: 'token'; token: string; amount: string };
 
 export type Health = { api: boolean; db: boolean; redis: boolean; engine: EngineHealth | null; at: number };
 
@@ -182,7 +199,16 @@ export type BookArm = { armed: boolean; by: string | null; at: number | null };
 export type LiveBook = 'sniper' | 'scout';
 export const LIVE_BOOK_LABEL: Record<LiveBook, string> = { sniper: 'Live feed', scout: 'Scout' };
 /** `live` = the sniper book (older APIs answer only that); `books` = each book's arm */
-export type Control = { kill: boolean | null; controlEnabled: boolean; live?: BookArm; books?: Partial<Record<LiveBook, BookArm>> };
+/** Demo mode: the shadow lanes that can stand in for the real book (@lh/shared demo.ts), default first. */
+export type DemoLane = 'shadow-lp-fast' | 'shadow-lp' | 'shadow-open' | 'shadow-be-trail' | 'shadow-2x-trail';
+export const DEMO_LANE_LABEL: Record<DemoLane, string> = {
+  'shadow-lp-fast': 'Sell all at 3x, 10 min max',
+  'shadow-lp': 'Bot exit settings (.env)',
+  'shadow-open': 'Bot exit settings, looser entry rules',
+  'shadow-be-trail': 'Half at break-even, trail 10%',
+  'shadow-2x-trail': 'Half at 2x, trail 10%',
+};
+export type Control = { kill: boolean | null; controlEnabled: boolean; live?: BookArm; books?: Partial<Record<LiveBook, BookArm>>; demo?: { lane: DemoLane; by: string; at: number } | null };
 export type BuilderTotal = { builder: string; sent: number; included: number; includedPct: number | null; p50Ms: number | null; p95Ms: number | null; worstHourP95Ms: number | null };
 export type BuildersReport = { hours: number; builders: BuilderTotal[]; hourly: { builder: string; windowStart: string; sent: number; included: number; p50Ms: number | null; p95Ms: number | null }[] };
 export type LiveSell = {
@@ -320,7 +346,38 @@ export type TradeSizes = {
   applied?: boolean;
 };
 
+export type HistoryLot = { executor: string; lotId: string; token: string | null; usdtIn: string; usdtOut: string; deferred: string; abandoned: boolean; joinedTx: string; joinedBlock: string; positionId?: string | null };
+export type UserHistory = { chainId: number; user: string; indexedTo: string; lots: HistoryLot[] };
+
+export type MarketRegime = 'uptrend' | 'downtrend' | 'range';
+export type PopularRow = {
+  symbol: string; name: string; address: string; decimals: number; native: boolean;
+  price: number | null; change24h: number | null; volume24h: number | null; high24h: number | null; low24h: number | null;
+  regime: MarketRegime | null;
+};
+export type Candle = { t: number; o: number; h: number; l: number; c: number; v: number };
+export type RegimeInfo = { regime: MarketRegime; price: number; ema50: number; ema200: number; ema50Slope: number } | null;
+export type CandleInterval = '15m' | '1h' | '4h' | '1d' | '1w';
+export type Sentiment = {
+  fearGreed: { now: { value: number; label: string; at: number } | null; history: { value: number; label: string; at: number }[] } | null;
+  btcRegime: RegimeInfo;
+  at: number;
+};
+
 export const api = {
+  /** a member's signed request: the bot buys their risk share of this token (apps/api/src/members.ts) */
+  memberBuy: async (b: { user: string; token: string; nonce: string; deadline: number; signature: string }): Promise<{ ok: boolean; message: string }> => {
+    const r = await fetch('/api/users/buy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+    const j = (await r.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
+    return { ok: r.ok && !!j?.ok, message: j?.message ?? `HTTP ${r.status}` };
+  },
+  /** a wallet's EarlyBird trades from the engine's event index (open: the contract's events are public) */
+  /** Popular tokens: 24 h prices and the daily regime (apps/api/src/market.ts) */
+  popular: () => get<{ tokens: PopularRow[]; at: number }>('/market/popular'),
+  candles: (symbol: string, interval: CandleInterval, limit = 300) =>
+    get<{ symbol: string; interval: CandleInterval; candles: Candle[]; regime: RegimeInfo }>(`/market/candles/${encodeURIComponent(symbol)}?interval=${interval}&limit=${limit}`),
+  sentiment: () => get<Sentiment>('/market/sentiment'),
+  userHistory: (address: string, chainId: number) => get<UserHistory>(`/users/${address}/history?chainId=${chainId}`),
   health: () => get<Health>('/health'),
   stats: () => get<Stats>('/launches/stats'),
   launches: (
@@ -340,10 +397,11 @@ export const api = {
     p.set('limit', String(q.limit ?? 100));
     return get<{ launches: Launch[] }>(`/launches?${p}`);
   },
-  positions: (status?: 'open' | 'closed' | 'trapped', limit = 100, lane: Lane = 'real') =>
-    get<{ positions: Position[] }>(`/positions?limit=${limit}&lane=${lane}${status ? `&status=${status}` : ''}`),
+  positions: (status?: 'open' | 'closed' | 'trapped', limit = 100, lane: Lane = 'real', demo?: DemoLane | null) =>
+    get<{ positions: Position[] }>(`/positions?limit=${limit}&lane=${lane}${status ? `&status=${status}` : ''}${demo ? `&demo=${demo}` : ''}`),
   position: (id: string) => get<{ position: Position; trades: PositionTrade[] }>(`/positions/${encodeURIComponent(id)}`),
-  pnl: (hours: number, lane: Lane = 'real') => get<Pnl>(`/pnl?hours=${hours}&lane=${lane}`),
+  pnl: (hours: number, lane: Lane = 'real', demo?: DemoLane | null) => get<Pnl>(`/pnl?hours=${hours}&lane=${lane}${demo ? `&demo=${demo}` : ''}`),
+  demo: (on: boolean, lane: DemoLane) => post<{ demo: Control['demo']; disarmed: LiveBook[] }>('/control/demo', { on, lane }),
   builders: (hours = 168) => get<BuildersReport>(`/builders?hours=${hours}`),
   liveSells: (limit = 50) => get<{ sells: LiveSell[] }>(`/builders/sells?limit=${limit}`),
   skips: (hours: number) => get<Skips>(`/skips?hours=${hours}`),
@@ -356,6 +414,8 @@ export const api = {
   deleteFlag: (id: number) => post<{ ok: true }>(`/flags/${id}`, undefined, 'DELETE'),
   checkToken: () => post<{ ok: true }>('/control/check'),
   kill: () => post<{ kill: boolean }>('/control/kill'),
+  /** hot wallet -> cold wallet (amount: wei / token units, or 'all') */
+  sweep: (b: SweepBody) => post<CommandResult>('/control/sweep', b),
   resume: () => post<{ kill: boolean }>('/control/resume'),
   sell: (id: string, pct: number) => post<CommandResult>(`/positions/${encodeURIComponent(id)}/sell`, { pct }),
   emergency: (id: string) => post<CommandResult>(`/positions/${encodeURIComponent(id)}/emergency`),

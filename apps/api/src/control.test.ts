@@ -157,6 +157,32 @@ describe('control routes', () => {
         expect((await a.inject({ method: 'POST', url: '/control/live/request', headers: auth, payload: { book } })).json().error).toMatch(/MODE=PAPER/);
     });
 
+    it('demo mode disarms every book and blocks arming until it is off', async () => {
+      const { a, kv } = await app(TOKEN);
+      kv.set('lh:health', health('LIVE', true));
+      const code = (await a.inject({ method: 'POST', url: '/control/live/request', headers: auth })).json().code;
+      const arm = JSON.stringify({ armed: true, by: 'x', at: 1 });
+      kv.set('lh:live:scout', arm);
+      const on = await a.inject({ method: 'POST', url: '/control/demo', headers: auth, payload: { on: true } });
+      expect(on.json()).toMatchObject({ demo: { lane: 'shadow-lp-fast' }, disarmed: ['scout'] });
+      expect(kv.has('lh:live:scout')).toBe(false);
+      expect((await a.inject({ url: '/control' })).json().demo.lane).toBe('shadow-lp-fast');
+      // the code issued before demo is dead, and no new one is given
+      expect((await a.inject({ method: 'POST', url: '/control/live/confirm', headers: auth, payload: { code, phrase: 'GO LIVE' } })).statusCode).toBe(409);
+      expect((await a.inject({ method: 'POST', url: '/control/live/request', headers: auth })).json().error).toMatch(/demo mode is on/);
+      // off = PAPER: nothing is armed again by itself
+      await a.inject({ method: 'POST', url: '/control/demo', headers: auth, payload: { on: false } });
+      expect((await a.inject({ url: '/control' })).json()).toMatchObject({ demo: null, live: { armed: false }, books: { scout: { armed: false } } });
+      expect((await a.inject({ method: 'POST', url: '/control/live/request', headers: auth })).statusCode).toBe(200);
+    });
+
+    it('demo mode needs the token and a known lane', async () => {
+      const { a, kv } = await app(TOKEN);
+      expect((await a.inject({ method: 'POST', url: '/control/demo', payload: { on: true } })).statusCode).toBe(401);
+      expect((await a.inject({ method: 'POST', url: '/control/demo', headers: auth, payload: { on: true, lane: 'shadow-flagged' } })).statusCode).toBe(400);
+      expect(kv.has('lh:demo')).toBe(false);
+    });
+
     it('needs the token for every LIVE route', async () => {
       const { a } = await app(TOKEN);
       for (const u of ['/control/live/request', '/control/live/confirm', '/control/live/disarm']) expect((await a.inject({ method: 'POST', url: u })).statusCode).toBe(401);

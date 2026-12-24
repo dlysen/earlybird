@@ -28,7 +28,7 @@ const Env = z.object({
   SIGNER_STATE_PATH: z.string().default('/var/lib/lh-signer/state.json'),
   CHAIN_ID: z.coerce.number().int().positive(),
   EXECUTOR_ADDRESS: addr,
-  COLD_WALLET: addr,
+  COLD_WALLET_ADDRESS: addr,
   /** BNB the hot wallet may send as value per day (builder tips + gas-credit refunds) */
   SIGNER_MAX_DAILY_VALUE_BNB: num(0.5),
   SIGNER_MAX_TIP_BNB: num(0.001),
@@ -84,14 +84,14 @@ try {
 if (env.SIGNER_EXPECTED_ADDRESS && account.address !== env.SIGNER_EXPECTED_ADDRESS) {
   fail(`keystore holds ${account.address}, expected ${env.SIGNER_EXPECTED_ADDRESS}`);
 }
-if (account.address === env.COLD_WALLET) fail('the hot wallet must not be the cold wallet');
+if (account.address === env.COLD_WALLET_ADDRESS) fail('the hot wallet must not be the cold wallet');
 
 const server = new SignerServer(
   account,
   {
     chainId: env.CHAIN_ID,
     executor: env.EXECUTOR_ADDRESS,
-    coldWallet: env.COLD_WALLET,
+    coldWallet: env.COLD_WALLET_ADDRESS,
     maxDailyValueWei: parseEther(String(env.SIGNER_MAX_DAILY_VALUE_BNB)),
     maxTipWei: parseEther(String(env.SIGNER_MAX_TIP_BNB)),
     maxRefundWei: parseEther(String(env.SIGNER_MAX_REFUND_BNB)),

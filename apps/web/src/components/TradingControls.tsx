@@ -6,10 +6,12 @@
 //   MODE stays an .env setting: MODE=PAPER keeps every book on paper; on MODE=LIVE each book is
 //   switched on its own, "LIVE" with the same 2-step confirm as Settings (one-time code + typed phrase).
 //   Nothing here changes caps or clears a guard pause.
+import { useRole } from '../wallet/role';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FlaskConical, Pause, Play, Zap } from 'lucide-react';
 import { useState } from 'react';
 import { api, controlToken, LIVE_BOOK_LABEL, type LiveBook } from '../lib/api';
+import { DemoCard } from './DemoCard';
 import { useControl, useHealth } from './Shell';
 import { Badge, Card, cx } from './ui';
 import { useUi } from './Ui';
@@ -37,6 +39,8 @@ export function useLiveArm(book: LiveBook = 'sniper') {
   const name = LIVE_BOOK_LABEL[book];
   const notArmable = !hasToken
     ? 'Save the API token in Settings first'
+    : c.data?.demo
+      ? 'Demo mode is on: turn it off first'
     : e?.mode !== 'LIVE'
       ? 'Engine runs MODE=PAPER: set MODE=LIVE in .env and restart the engine'
       : !live?.ready
@@ -110,7 +114,15 @@ const BOOK_HINT: Record<LiveBook, { live: string; paper: string }> = {
   scout: { live: 'Scout buys (manual and auto) use real BNB', paper: 'Scout buys (manual and auto) are simulated' },
 };
 
-export function TradingControls({ book = 'sniper', className = '' }: { book?: LiveBook; className?: string }) {
+/** Admin only: members never see the LIVE arm controls. */
+export function TradingControls(props: { book?: LiveBook; className?: string }) {
+  const demo = !!useControl().data?.demo;
+  if (!useRole().isAdmin) return null;
+  // demo mode: both books are on PAPER and can't be armed, so its switch replaces the LIVE controls
+  return demo ? <DemoCard {...(props.className ? { className: props.className } : {})} /> : <TradingControlsInner {...props} />;
+}
+
+function TradingControlsInner({ book = 'sniper', className = '' }: { book?: LiveBook; className?: string }) {
   const e = useHealth().data?.engine;
   const c = useControl();
   const qc = useQueryClient();

@@ -2,6 +2,7 @@
  * Phase 5 read routes: paper positions, PnL and skip analytics.
  * - GET /positions?status=open|closed|trapped&limit=&lane=   newest first
  *   lane: real (default) = the paper book; shadow = what-if lanes on skipped launches; all
+ *   demo=<shadow lane>: demo mode's book instead: that lane plus the PAPER Scout positions
  * - GET /positions/:id                                  one position with its trades
  * - GET /pnl?hours=24&lane=                             realized + open PnL, by profile and exit reason
  * - GET /skips?hours=24                                 why launches were skipped, and what they did after
@@ -10,7 +11,7 @@
 import { schema, type Db } from '@lh/db';
 import { and, desc, eq, gte, inArray, isNull, like, notLike, or, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { SellOrderSpec, type SellOrder } from '@lh/shared';
+import { DemoLaneSchema, SellOrderSpec, type DemoLane, type SellOrder } from '@lh/shared';
 import { z } from 'zod';
 
 export const POSITIONS_CHANNEL = 'lh:positions';
@@ -163,11 +164,12 @@ export function positionMsg(m: Record<string, unknown>): PositionRow {
 }
 
 const Lane = z.enum(['real', 'shadow', 'all']).default('real');
-const Hours = z.object({ hours: z.coerce.number().positive().max(24 * 90).default(24), lane: Lane });
+const Hours = z.object({ hours: z.coerce.number().positive().max(24 * 90).default(24), lane: Lane, demo: DemoLaneSchema.optional() });
 
 /** Shadow lanes are stored with profile `shadow-*`. */
-function laneWhere(lane: z.infer<typeof Lane>): SQL | undefined {
+export function laneWhere(lane: z.infer<typeof Lane>, demo?: DemoLane): SQL | undefined {
   const p = schema.positions.profile;
+  if (demo) return or(eq(p, demo), and(eq(p, 'scout'), eq(schema.positions.mode, 'PAPER')));
   if (lane === 'shadow') return like(p, 'shadow-%');
   if (lane === 'real') return or(isNull(p), notLike(p, 'shadow-%'));
   return undefined;
@@ -244,12 +246,12 @@ export function registerTrading(app: FastifyInstance, db: Db | undefined): void 
 
   app.get('/positions', async (req) => {
     const q = z
-      .object({ status: z.enum(['open', 'closed', 'trapped']).optional(), limit: z.coerce.number().int().min(1).max(500).default(100), lane: Lane })
+      .object({ status: z.enum(['open', 'closed', 'trapped']).optional(), limit: z.coerce.number().int().min(1).max(500).default(100), lane: Lane, demo: DemoLaneSchema.optional() })
       .parse(req.query);
     const rows = await need()
       .select()
       .from(schema.positions)
-      .where(and(q.status ? eq(schema.positions.status, q.status) : undefined, laneWhere(q.lane)))
+      .where(and(q.status ? eq(schema.positions.status, q.status) : undefined, laneWhere(q.lane, q.demo)))
       .orderBy(desc(schema.positions.openedAt))
       .limit(q.limit);
     return { positions: await withTxs(need(), rows) };
@@ -278,9 +280,9 @@ export function registerTrading(app: FastifyInstance, db: Db | undefined): void 
   });
 
   app.get('/pnl', async (req) => {
-    const { hours, lane } = Hours.parse(req.query);
+    const { hours, lane, demo } = Hours.parse(req.query);
     const since = new Date(Date.now() - hours * 3_600_000);
-    const rows = (await need().select().from(schema.positions).where(and(gte(schema.positions.openedAt, since), laneWhere(lane)))).map(rowOf);
+    const rows = (await need().select().from(schema.positions).where(and(gte(schema.positions.openedAt, since), laneWhere(lane, demo)))).map(rowOf);
     const closed = rows.filter((r) => r.status !== 'open');
     const open = rows.filter((r) => r.status === 'open');
     const group = (key: (r: PositionRow) => string) => {
@@ -312,7 +314,7 @@ export function registerTrading(app: FastifyInstance, db: Db | undefined): void 
       best: closed.reduce<PositionRow | null>((b, r) => (!b || r.pnlBnb > b.pnlBnb ? r : b), null),
       worst: closed.reduce<PositionRow | null>((b, r) => (!b || r.pnlBnb < b.pnlBnb ? r : b), null),
       byProfile: group((r) => r.profile ?? '?'),
-      byExit: group((r) => (r.exitReason ?? '?').split(':')[0]!),
+      byExit: group((r) => (r.exitReason?.startsWith('manual: recovery') ? 'recovered' : (r.exitReason ?? '?').split(':')[0]!)),
     };
   });
 

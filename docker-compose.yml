@@ -90,6 +90,13 @@ services:
     build:
       context: .
       dockerfile: infra/docker/web.Dockerfile
+      args:
+        VITE_CHAIN_ID: ${VITE_CHAIN_ID:-56}
+        VITE_RPC_URL: ${VITE_RPC_URL:-}
+        VITE_EXECUTOR_ADDRESS: ${VITE_EXECUTOR_ADDRESS:-}
+        VITE_EXECUTOR_FROM_BLOCK: ${VITE_EXECUTOR_FROM_BLOCK:-0}
+        VITE_WC_PROJECT_ID: ${VITE_WC_PROJECT_ID:-}
+        VITE_SWAP_ADDRESS: ${VITE_SWAP_ADDRESS:-}
     image: earlybird-web
     # LAN dashboard on :5179 (nginx listens there itself; host network so it can reach the
     # loopback-only API)
@@ -123,7 +130,7 @@ services:
       SIGNER_STATE_PATH: /var/lib/lh-signer/state.json
       CHAIN_ID: ${CHAIN_ID:-56}
       EXECUTOR_ADDRESS: ${EXECUTOR_ADDRESS:-}
-      COLD_WALLET: ${COLD_WALLET:-}
+      COLD_WALLET_ADDRESS: ${COLD_WALLET_ADDRESS:-}
       SIGNER_MAX_DAILY_VALUE_BNB: ${SIGNER_MAX_DAILY_VALUE_BNB:-0.1}
       SIGNER_MAX_TIP_BNB: ${SIGNER_MAX_TIP_BNB:-0.0005}
       SIGNER_MAX_REFUND_BNB: ${SIGNER_MAX_REFUND_BNB:-0.05}

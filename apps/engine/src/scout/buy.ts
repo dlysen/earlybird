@@ -65,36 +65,41 @@ export class ScoutBuyer {
   }
 
   /** Why a buy of `bnb` can't go ahead before touching the chain (null = go on). */
-  precheck(row: ScoutRow | undefined, bnb: number): string | null {
+  precheck(row: ScoutRow | undefined, bnb: number, member?: Address): string | null {
     if (!row) return 'not a Scout token';
     if (!(bnb > 0)) return 'size must be above 0';
     const cap = Math.min(this.cfg.maxBnb, this.cfg.maxBnbPerTrade);
     if (bnb > cap + 1e-12) return `size ${bnb} BNB is above the Scout cap ${cap} BNB`;
-    if (this.manager.holds(row.token as Address)) return 'already holding this token';
-    if (this.manager.openCount >= this.cfg.maxOpen) return `${this.manager.openCount} Scout positions open (max ${this.cfg.maxOpen})`;
-    if (this.inflight.has(row.token)) return 'a buy of this token is already in progress';
+    // a member buy is its own position (own lot, entry and exits): another member, or the bot, holding the token is fine
+    if (!member && this.manager.holds(row.token as Address, true)) return 'already holding this token';
+    if (!member && this.manager.ownCount >= this.cfg.maxOpen) return `${this.manager.ownCount} Scout positions open (max ${this.cfg.maxOpen})`;
+    if (this.inflight.has(flightKey(row.token, member))) return 'a buy of this token is already in progress';
     return null;
   }
 
-  async buy(token: string, bnb: number, trigger: 'manual' | 'auto', by: string): Promise<BuyResult> {
+  /** `only`: a member buy: LIVE for that one member (their risk share), never paper. */
+  async buy(token: string, bnb: number, trigger: 'manual' | 'auto', by: string, only?: Address): Promise<BuyResult> {
     const t = token.toLowerCase();
-    const pre = this.precheck(this.scout.get(t), bnb);
+    const pre = this.precheck(this.scout.get(t), bnb, only);
     if (pre) return { ok: false, message: pre };
-    this.inflight.add(t);
+    const k = flightKey(t, only);
+    this.inflight.add(k);
     try {
-      return await this.run(t, bnb, trigger, by);
+      return await this.run(t, bnb, trigger, by, only);
     } finally {
-      this.inflight.delete(t);
+      this.inflight.delete(k);
     }
   }
 
-  private async run(token: string, bnb: number, trigger: 'manual' | 'auto', by: string): Promise<BuyResult> {
+  private async run(token: string, bnb: number, trigger: 'manual' | 'auto', by: string, only?: Address): Promise<BuyResult> {
     // re-check now: the standard must hold at the moment we buy
     const row = await this.scout.checkNow(token);
     if (!row) return { ok: false, message: 'not a Scout token' };
     const name = row.symbol ?? token;
     if (row.rugged) return { ok: false, message: `${name} was rugged` };
     if (row.status === 'removed') return { ok: false, message: `${name} was removed from Scout (${row.failedGate ?? '?'}: ${row.failReason ?? ''})` };
+    if (only && row.status !== 'passing' && row.status !== 'watching')
+      return { ok: false, message: `${name} is ${row.status}${row.failedGate ? ` (${row.failedGate})` : ''}: member buys are for Passing and Watching tokens only` };
     if (trigger === 'auto' && row.status !== 'passing') return { ok: false, message: `${name} is not passing now (${row.failedGate ?? 'pending'}: ${row.failReason ?? 'checks incomplete'})` };
     const timed = (this.cfg.candleMode ?? 'off') !== 'off';
     if (trigger === 'auto' && timed && !row.candle4h?.bullish) return { ok: false, message: `${name}: waiting for a green 4h candle (${row.candle4h ? candleText(row.candle4h) : 'not checked yet'})` };
@@ -102,7 +107,7 @@ export class ScoutBuyer {
     const hunch = (row.status !== 'passing' ? ` · hunch: ${row.status}${row.failedGate ? ` (${row.failedGate})` : ''}` : '') + red;
     if (trigger === 'auto' && this.cfg.needResearch && row.research !== 'legit') return { ok: false, message: `${name}: auto-buy needs a "legit" research rating (has ${row.research ?? 'none'})` };
     if (!row.pair) return { ok: false, message: 'no V2 pair' };
-    const again = this.precheck(row, bnb);
+    const again = this.precheck(row, bnb, only);
     if (again && !again.startsWith('a buy of this token')) return { ok: false, message: again };
     const size = parseEther(String(bnb));
     const block = this.guards.entryBlock(size, 0); // Scout has its own open cap (SCOUT_MAX_OPEN)
@@ -117,18 +122,20 @@ export class ScoutBuyer {
     const tokenIs0 = token < this.cfg.wbnb.toLowerCase();
     const entryQuote = reserves ? (tokenIs0 ? reserves[1] : reserves[0]) : 0n;
     const dec = await this.client.readContract({ address: token as Address, abi: DECIMALS, functionName: 'decimals' }).catch(() => null);
-    const exitMode = this.exitMode();
+    const exitMode = only ? 'auto' : this.exitMode(); // a member buy is always bot-managed (TP, trail, SL, fail exit)
     const args = {
       launchId: row.launchId ?? `scout:${token}`, token: token as Address, pair, symbol: row.symbol, profile: 'scout' as const, sizeWei: size, entryQuote, block: null, exitMode, entryTrigger: trigger,
+      ...(only && { member: only }),
       ...(dec !== null && Number(dec) <= 36 && { decimals: Number(dec) }),
     };
 
     const live = this.live();
+    if (only && !live?.active()) return { ok: false, message: 'member buys are LIVE only, and Scout is on paper now' };
     if (live?.active()) {
       const short = live.funds(size);
       if (short) return { ok: false, message: `LIVE wallet: ${short}` };
       // pre-flight: the exact guarded buy as a simulation; a revert here costs nothing, on-chain it costs gas
-      const pre = await live.simulateBuy({ token: token as Address, pair, sizeWei: size, expectedTokens: sim.qty, head: live.head() }).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0]!, outOfGas: false }));
+      const pre = await live.simulateBuy({ token: token as Address, pair, sizeWei: size, expectedTokens: sim.qty, head: live.head(), ...(only && { only }) }).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0]!, outOfGas: false }));
       if (!pre.ok) {
         this.log(`[scout] LIVE buy refused before sending ${name} (${trigger}, ${by}): executor sim: ${pre.error}`);
         return { ok: false, message: `not sent (no gas spent): our executor's buy would revert: ${pre.error}`.slice(0, 200) };
@@ -136,7 +143,7 @@ export class ScoutBuyer {
       this.guards.onEntry(size);
       let f: Fill;
       try {
-        f = await live.buy({ token: token as Address, pair, sizeWei: size, expectedTokens: sim.qty, head: live.head(), gas: pre.gas });
+        f = await live.buy({ token: token as Address, pair, sizeWei: size, expectedTokens: sim.qty, head: live.head(), gas: pre.gas, ...(only && { only }) });
       } catch (e) {
         f = { ok: false, stage: 'send', error: (e as Error).message };
       }
@@ -160,3 +167,6 @@ export class ScoutBuyer {
     return { ok: true, message: `paper buy filled (position ${p.id})` };
   }
 }
+
+/** in-flight buys: one per token for the bot, one per token per member */
+const flightKey = (token: string, member?: Address) => (member ? `${token.toLowerCase()}:${member.toLowerCase()}` : token.toLowerCase());

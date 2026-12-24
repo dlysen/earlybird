@@ -1,5 +1,5 @@
 import { EB_EXECUTOR_ABI, ROUTE } from '@lh/chain';
-import { encodeFunctionData, parseEther, zeroAddress, type Address } from 'viem';
+import { encodeFunctionData, parseAbi, parseEther, zeroAddress, type Address } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { applySigned, checkTx, TxRequest, type PolicyConfig, type PolicyState } from './policy';
 
@@ -122,5 +122,19 @@ describe('signer policy (multi-user executor)', () => {
     const base = { type: 'eip1559' as const, gasPrice: undefined };
     expect(checkTx(tx({ ...base, maxFeePerGas: '1000000000', maxPriorityFeePerGas: '0' }), cfg, fresh(), NOW).ok).toBe(true);
     expect(checkTx(tx({ ...base, maxFeePerGas: '9000000000', maxPriorityFeePerGas: '0' }), cfg, fresh(), NOW).ok).toBe(false);
+  });
+
+  it('allows a token sweep only to the cold wallet, with no value and little gas', () => {
+    const erc20 = parseAbi(['function transfer(address to, uint256 amount) returns (bool)', 'function approve(address spender, uint256 amount) returns (bool)']);
+    const xfer = (to: Address, amt = 5n) => encodeFunctionData({ abi: erc20, functionName: 'transfer', args: [to, amt] });
+    const t = (o: Partial<TxRequest>) => tx({ to: TOKEN, gas: '100000', ...o });
+    const ok = checkTx(t({ data: xfer(COLD) }), cfg, fresh(), NOW);
+    expect(ok.ok && ok.kind).toBe('sweep');
+    expect(checkTx(t({ data: xfer(U1) }), cfg, fresh(), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining('not the cold wallet') });
+    expect(checkTx(t({ data: xfer(COLD), value: '1' }), cfg, fresh(), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining('must not carry BNB') });
+    expect(checkTx(t({ data: xfer(COLD), gas: '200000' }), cfg, fresh(), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining('gas above') });
+    expect(checkTx(t({ data: xfer(COLD, 0n) }), cfg, fresh(), NOW)).toMatchObject({ ok: false, reason: expect.stringContaining('empty') });
+    expect(checkTx(t({ data: `${xfer(COLD)}00` }), cfg, fresh(), NOW)).toMatchObject({ ok: false });
+    expect(checkTx(t({ data: encodeFunctionData({ abi: erc20, functionName: 'approve', args: [COLD, 5n] }) }), cfg, fresh(), NOW)).toMatchObject({ ok: false });
   });
 });

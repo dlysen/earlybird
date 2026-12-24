@@ -373,3 +373,22 @@ export const scoutResearch = mysqlTable(
   },
   (t) => [index('ix_scout_research_token').on(t.chainId, t.token, t.createdAt)],
 );
+
+/** EarlyBird executor events (migrations/015-eb-events.sql). */
+export const ebEvents = mysqlTable(
+  'eb_events',
+  {
+    chainId: int('chain_id', { unsigned: true }).notNull(),
+    block: bigint('block', { mode: 'bigint', unsigned: true }).notNull(),
+    logIndex: int('log_index', { unsigned: true }).notNull(),
+    executor: char('executor', { length: 42 }).notNull(),
+    txHash: char('tx_hash', { length: 66 }).notNull(),
+    event: varchar('event', { length: 40 }).notNull(),
+    user: char('user', { length: 42 }),
+    lotId: bigint('lot_id', { mode: 'bigint', unsigned: true }),
+    token: char('token', { length: 42 }),
+    args: json<Record<string, string | boolean | number>>('args').notNull(),
+    indexedAt: dt('indexed_at').notNull().default(sql`CURRENT_TIMESTAMP(3)`),
+  },
+  (t) => [primaryKey({ columns: [t.chainId, t.block, t.logIndex] }), index('eb_events_user').on(t.executor, t.user, t.block), index('eb_events_lot').on(t.executor, t.lotId)],
+);

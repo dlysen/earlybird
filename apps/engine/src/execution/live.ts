@@ -51,6 +51,8 @@ export type LiveConfig = {
 /** What the executor needs from the user book. */
 export type LotSource = {
   nextLots(): Lot[];
+  /** one member's lot (member buys) */
+  lotsFor(user: Address): Lot[];
   used(): void;
   readonly pairPrice: { rUsdt: bigint; rWbnb: bigint };
 };
@@ -181,9 +183,9 @@ export class LiveExecutor {
   }
 
   /** The first lot's exact buyFor as an eth_simulateV1 call from the hot wallet. Nothing is signed or sent. */
-  async simulateBuy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint }): Promise<BuySim> {
+  async simulateBuy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint; only?: Address }): Promise<BuySim> {
     if (!this.replay) return { ok: false, error: 'LIVE not configured', outOfGas: false };
-    const lot = this.book.nextLots()[0];
+    const lot = (a.only ? this.book.lotsFor(a.only) : this.book.nextLots())[0];
     if (!lot) return { ok: false, error: 'no eligible users', outOfGas: false };
     const { data, value } = this.buyData({ ...a, head: a.head + 20n }, lot); // wide deadline: the sim must not fail on a lagging head
     const from = this.replay.from;
@@ -209,10 +211,10 @@ export class LiveExecutor {
   }
 
   /** One buyFor per planned lot, in order. Ok when at least one lot filled; the fills are summed. */
-  async buy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint; gas?: bigint; gasHint?: GasHint }): Promise<Fill> {
-    const plan = this.book.nextLots();
-    if (plan.length === 0) return { ok: false, stage: 'no-users', error: 'no eligible users (balance, gas credit, allowance or daily cap)' };
-    this.book.used();
+  async buy(a: { token: Address; pair: Address; sizeWei: bigint; expectedTokens: bigint; head: bigint; gas?: bigint; gasHint?: GasHint; only?: Address }): Promise<Fill> {
+    const plan = a.only ? this.book.lotsFor(a.only) : this.book.nextLots();
+    if (plan.length === 0) return { ok: false, stage: 'no-users', error: a.only ? 'this member is not eligible right now (balance, gas credit, allowance, spacing or daily cap)' : 'no eligible users (balance, gas credit, allowance or daily cap)' };
+    if (!a.only) this.book.used(); // a member buy doesn't move the rotation
     let agg: Extract<Fill, { ok: true }> | null = null;
     let lastFail: Extract<Fill, { ok: false }> | null = null;
     const errors: string[] = [];
@@ -239,13 +241,16 @@ export class LiveExecutor {
    * Sell `amount` tokens (0 = all) across the token's open lots. `minOut` is the BNB floor for the
    * whole sale; 0 = any price (emergency).
    */
-  async sell(a: { token: Address; pair: Address; amount: bigint; minOut: bigint; emergency: boolean; head: bigint }): Promise<Fill> {
+  async sell(a: { token: Address; pair: Address; amount: bigint; minOut: bigint; emergency: boolean; head: bigint; lotIds?: bigint[]; of?: bigint }): Promise<Fill> {
     await this.recover();
-    const open = [...(this.lots.get(a.token.toLowerCase())?.entries() ?? [])].filter(([, l]) => l.open > 0n);
-    if (open.length === 0) return { ok: false, stage: 'send', error: 'no open lot for this token' };
+    // a position's own lots only (several positions can hold one token); without lotIds: every lot of the token
+    const all = [...(this.lots.get(a.token.toLowerCase())?.entries() ?? [])];
+    const open = pickLots(all, a.lotIds);
+    if (open.length === 0) return { ok: false, stage: 'send', error: a.lotIds?.length ? `no open lot ${a.lotIds.join(', ')} for this token` : 'no open lot for this token' };
     const totalOpen = open.reduce((s, [, l]) => s + l.open, 0n);
-    const held = await this.held(a.token, totalOpen);
-    const bps = a.amount === 0n || held === 0n || a.amount >= held ? 10_000 : Math.max(1, Number((a.amount * 10_000n) / held));
+    // part of a position: `amount` out of the position's `of` tokens; part of everything: out of the executor's balance
+    const held = a.lotIds?.length && a.of ? a.of : await this.held(a.token, totalOpen);
+    const bps = sellBps(a.amount, held);
     const minUsdt = bnbToUsdt(a.minOut, this.book.pairPrice);
 
     let agg: Extract<Fill, { ok: true }> | null = null;
@@ -292,6 +297,42 @@ export class LiveExecutor {
     const k = token.toLowerCase();
     if (!this.lots.has(k)) this.lots.set(k, new Map());
     this.lots.get(k)!.set(id, { token, pair, open: open > 0n ? open : 1n });
+  }
+
+  /** Open lots this process tracks (positions whose exits still need the hot wallet's gas). */
+  openLotCount(): number {
+    let n = 0;
+    for (const m of this.lots.values()) n += m.size;
+    return n;
+  }
+
+  /**
+   * Admin sweep from the hot wallet (dashboard → API → engine). `to` is the cold wallet for BNB, or a
+   * token contract whose transfer(cold, amount) is in `data`; the signer refuses any other recipient.
+   */
+  async sendOut(a: { to: Address; data: Hex; value: bigint; gas: bigint; head: bigint }): Promise<{ ok: true; hash: Hex; block: bigint } | { ok: false; stage: string; error: string; hash?: Hex }> {
+    const nonce = await this.nonces.take();
+    let signed;
+    try {
+      signed = await this.signer.sign({ type: 'legacy', chainId: this.cfg.chainId, nonce, to: a.to, data: a.data, value: a.value, gas: a.gas, gasPrice: this.gasPrice() });
+    } catch (e) {
+      this.nonces.release(nonce);
+      return { ok: false, stage: 'sign', error: e instanceof SignerRefused ? `refused: ${e.message}` : (e as Error).message };
+    }
+    const sub = await this.submitter.send(signed.raw, signed.hash);
+    if (!sub.first) {
+      this.nonces.release(nonce);
+      void this.nonces.resync().catch(() => {});
+      return { ok: false, stage: 'send', hash: signed.hash, error: sub.results.map((r) => `${r.builder}: ${r.error}`).join('; ') };
+    }
+    const receipt = await this.submitter.waitReceipt(signed.hash, { maxBlocks: this.cfg.maxBlocksToWait, startBlock: a.head });
+    if (!receipt) {
+      void this.nonces.resync().catch(() => {});
+      return { ok: false, stage: 'dropped', hash: signed.hash, error: `not included within ${this.cfg.maxBlocksToWait} blocks` };
+    }
+    this.submitter.landed(signed.hash);
+    if (receipt.status !== 'success') return { ok: false, stage: 'revert', hash: signed.hash, error: 'reverted on-chain (gas spent)' };
+    return { ok: true, hash: signed.hash, block: receipt.blockNumber };
   }
 
   /** After a restart: rebuild open lots from the chain (lot(1..lotCount)). Once per process. */
@@ -475,4 +516,15 @@ export function explainRevert(e: unknown): string {
   }
   const m = String((e as { shortMessage?: string })?.shortMessage ?? (e as Error)?.message ?? e);
   return m.replace(/^Execution reverted with reason:\s*/i, '').split('\n')[0]!.slice(0, 160);
+}
+
+/** The lots a sell touches: open ones, and only `lotIds` when given (a position's own lots). */
+export function pickLots<L extends { open: bigint }>(lots: [bigint, L][], lotIds?: bigint[]): [bigint, L][] {
+  const want = lotIds?.length ? new Set(lotIds.map(String)) : null;
+  return lots.filter(([id, l]) => l.open > 0n && (!want || want.has(String(id))));
+}
+
+/** Share of each lot to sell: `amount` out of `held` tokens (0 or more than held = all). */
+export function sellBps(amount: bigint, held: bigint): number {
+  return amount === 0n || held === 0n || amount >= held ? 10_000 : Math.max(1, Number((amount * 10_000n) / held));
 }

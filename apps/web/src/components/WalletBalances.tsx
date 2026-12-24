@@ -28,21 +28,25 @@ export function WalletBalances({ compact = false, className = '' }: { compact?: 
   const live = engine?.live;
   const bnbUsd = engine?.bnbUsd;
 
-  if (!live?.configured || !live.hot) {
+  if (!live?.hot && !live?.cold) {
     return compact ? null : (
       <div className={className}>
-        <Stat label="Wallets" value="–" sub={engine ? 'LIVE wallets not configured (PAPER only)' : 'engine offline'} icon={<Flame />} />
+        <Stat label="Wallets" value="–" sub={engine ? 'Set HOT_WALLET_ADDRESS / COLD_WALLET_ADDRESS in .env to see their balances' : 'engine offline'} icon={<Flame />} />
       </div>
     );
   }
+  const watchOnly = !live.configured; // PAPER: balances only, the bot trades nothing from these
 
   const hot = live.hotBalanceBnb;
   const cold = live.coldBalanceBnb ?? null;
-  const left = tradesLeft(hot, live.sizeBnb, live.reserveBnb ?? null);
+  const left = watchOnly ? null : tradesLeft(hot, live.sizeBnb, live.reserveBnb ?? null);
   const low = left !== null && left < 1;
-  const hotSub: ReactNode = (
+  const hotSub: ReactNode = !live.hot ? (
+    'HOT_WALLET_ADDRESS not set'
+  ) : (
     <>
       <Addr a={live.hot} />
+      {watchOnly && <span className="ml-1.5">· watch only (PAPER)</span>}
       {left !== null && (
         <span className={low ? 'ml-1.5 font-semibold text-rose-600 dark:text-rose-400' : 'ml-1.5'}>
           · {low ? 'too low to trade, top up' : `≈ ${left} trade${left === 1 ? '' : 's'} left`}

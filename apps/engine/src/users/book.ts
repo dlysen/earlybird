@@ -22,7 +22,7 @@ export type SkipCount = Record<string, number>;
 export type LotLimits = { maxUsers: number; maxUsdtWei: bigint; maxLots: number };
 
 const ACCOUNT_SET = parseAbiItem('event AccountSet(address indexed user, uint16 riskBps, uint16 maxTradesPerDay, bool active)');
-const SKIP: Record<number, string> = { 1: 'inactive', 2: 'no-gas-credit', 3: 'low-balance', 4: 'allowance', 5: 'daily-cap', 7: 'too-soon' };
+export const SKIP: Record<number, string> = { 1: 'inactive', 2: 'no-gas-credit', 3: 'low-balance', 4: 'allowance', 5: 'daily-cap', 7: 'too-soon' };
 
 /** Address order the contract checks (`u <= prev` reverts): numeric, which equals lowercase-hex order. */
 export const byAddress = (a: Address, b: Address): number => {
@@ -75,20 +75,7 @@ export function minTokensPerUsdt(simTokens: bigint, simWei: bigint, price: { rUs
 
 const PAIR_ABI = [parseAbiItem('function getReserves() view returns (uint112, uint112, uint32)')] as const;
 
-export class UserBook {
-  private users = new Set<Address>();
-  private scannedTo = -1n;
-  private cands: Candidate[] = [];
-  private skips: SkipCount = {};
-  private rotation = 0;
-  private price = { rUsdt: 0n, rWbnb: 0n };
-  private pair?: Address;
-  private usdt?: Address;
-  private timer?: NodeJS.Timeout;
-  refreshedAt = 0;
-
-  constructor(
-    private readonly o: {
+export type UserBookOptions = {
       client: PublicClient;
       executor: Address;
       wbnb: Address;
@@ -98,8 +85,31 @@ export class UserBook {
       log: (m: string) => void;
       /** getLogs range per request (public RPCs cap it) */
       logChunk?: bigint;
-    },
-  ) {}
+      /**
+       * Durable index (MariaDB). Public RPCs keep logs for ~37 h (publicnode) and then answer old ranges
+       * with an EMPTY result, not an error: rescanning from the deploy block after a restart would silently
+       * drop every older user. With a store, a restart resumes from the saved block.
+       */
+      store?: { load(): Promise<{ users: string[]; scannedTo: string } | null>; save(v: { users: string[]; scannedTo: string }): Promise<void> };
+      /** warn when a scan starts this many blocks behind the head (likely pruned on public RPCs) */
+      prunedWarnBlocks?: bigint;
+};
+
+export class UserBook {
+  private users = new Set<Address>();
+  private scannedTo = -1n;
+  private loaded = false;
+  private savedAt = 0;
+  private cands: Candidate[] = [];
+  private skips: SkipCount = {};
+  private rotation = 0;
+  private price = { rUsdt: 0n, rWbnb: 0n };
+  private pair?: Address;
+  private usdt?: Address;
+  private timer?: NodeJS.Timeout;
+  refreshedAt = 0;
+
+  constructor(private readonly o: UserBookOptions) {}
 
   start(): void {
     const tick = () => void this.refresh().catch((e) => this.o.log(`[users] refresh failed: ${(e as Error).message.split('\n')[0]}`));
@@ -136,7 +146,19 @@ export class UserBook {
   private async index(): Promise<void> {
     const c = this.o.client;
     const head = await c.getBlockNumber({ cacheTime: 0 }); // viem caches the head ~4s; a stale head skips fresh AccountSet logs
+    if (!this.loaded && this.o.store) {
+      const saved = await this.o.store.load(); // throws when the DB is down: retried next tick, never a blind rescan
+      if (saved) {
+        for (const u of saved.users) this.users.add(getAddress(u));
+        this.scannedTo = BigInt(saved.scannedTo);
+      }
+    }
+    this.loaded = true;
     let from = this.scannedTo < 0n ? this.o.deployBlock : this.scannedTo + 1n;
+    const warn = this.o.prunedWarnBlocks ?? 250_000n;
+    if (head - from > warn) this.o.log(`[users] scanning from block ${from}, ${head - from} blocks behind: public RPCs may have pruned these logs (users who joined then would be missed)`);
+    const before = this.scannedTo;
+    const count = this.users.size;
     const chunk = this.o.logChunk ?? 5_000n;
     while (from <= head) {
       const to = from + chunk - 1n < head ? from + chunk - 1n : head;
@@ -144,6 +166,11 @@ export class UserBook {
       for (const l of logs) if (l.args.user) this.users.add(getAddress(l.args.user));
       this.scannedTo = to;
       from = to + 1n;
+    }
+    // new users at once; otherwise the scan position about once a minute (a restart rescans at most that much)
+    if (this.o.store && (this.users.size !== count || (this.scannedTo !== before && Date.now() - this.savedAt > 60_000))) {
+      this.savedAt = Date.now();
+      await this.o.store.save({ users: [...this.users], scannedTo: this.scannedTo.toString() }).catch((e) => this.o.log(`[users] index save failed: ${(e as Error).message.split('\n')[0]}`));
     }
   }
 
@@ -175,6 +202,12 @@ export class UserBook {
   /** Lots for the next launch (does not advance the rotation: call `used()` once a buy was sent). */
   nextLots(): Lot[] {
     return planLots(this.cands, this.o.limits, this.rotation);
+  }
+
+  /** One member's own lot (a member buy), or none when they are not eligible right now. */
+  lotsFor(user: Address): Lot[] {
+    const u = user.toLowerCase();
+    return planLots(this.cands.filter((c) => c.user.toLowerCase() === u), this.o.limits, 0);
   }
 
   /** Advance the rotation after a launch was traded, so the next launch starts with other users. */

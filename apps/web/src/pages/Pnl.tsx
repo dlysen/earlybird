@@ -3,10 +3,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3 } from 'lucide-react';
 import { useState } from 'react';
-import { useHealth } from '../components/Shell';
+import { useDemoLane } from '../components/DemoCard';
+import { useControl, useHealth } from '../components/Shell';
 import { Card, EmptyState, Notice, Section, Spinner, Stat, cx } from '../components/ui';
 import { api } from '../lib/api';
 import { Bnb, PROFILE_LABEL } from '../lib/trading';
+import { WalletGate } from '../wallet/WalletUi';
+import { MyPnl } from '../wallet/MyPnl';
+import { useRole } from '../wallet/role';
 
 const RANGES = [
   { h: 24, label: '24 h' },
@@ -49,16 +53,23 @@ const SKIP_TEXT: Record<string, string> = {
   'sim-buy': 'Buy failed',
 };
 
-export function PnlPage() {
+function AllPnl() {
   const [hours, setHours] = useState(24);
   const bnbUsd = useHealth().data?.engine?.bnbUsd;
-  const pnl = useQuery({ queryKey: ['pnl', hours], queryFn: () => api.pnl(hours), refetchInterval: 30_000 });
+  const demo = useDemoLane();
+  const ready = !useControl().isPending;
+  const pnl = useQuery({ queryKey: ['pnl', hours, 'book', demo], queryFn: () => api.pnl(hours, 'real', demo), refetchInterval: 30_000, enabled: ready });
   const shadow = useQuery({ queryKey: ['pnl', hours, 'shadow'], queryFn: () => api.pnl(hours, 'shadow'), refetchInterval: 60_000 });
   const skips = useQuery({ queryKey: ['skips', hours], queryFn: () => api.skips(hours), refetchInterval: 60_000 });
   const d = pnl.data;
 
   return (
     <>
+      {demo && (
+        <Section className="pt-4">
+          <Notice tone="info">Demo mode: these results are simulated trades, not real money. Turn it off on the Positions page.</Notice>
+        </Section>
+      )}
       <Section className="pt-4">
         <div role="tablist" aria-label="Range" className="tabs-pills no-scrollbar pb-1">
           {RANGES.map((r) => (
@@ -81,8 +92,8 @@ export function PnlPage() {
             <Stat label="Spent / gas" value={<Bnb v={d!.spentBnb} bnbUsd={bnbUsd} />} sub={`gas ${d!.gasBnb.toFixed(6)} BNB · avg hold ${d!.avgHoldMin === null ? '–' : `${Math.round(d!.avgHoldMin)} min`}`} />
           </Section>
           <Section className="grid gap-4 pt-4 lg:grid-cols-2">
-            <GroupCard title="By profile" rows={d!.byProfile} bnbUsd={bnbUsd} label={(k) => PROFILE_LABEL[k] ?? k} />
-            <GroupCard title="By exit" rows={d!.byExit} bnbUsd={bnbUsd} label={(k) => ({ 'take-profit': 'Take profit', 'stop-loss': 'Stop loss', trailing: 'Trailing', time: 'Time', emergency: 'Emergency', manual: 'Manual', trapped: 'Trapped' })[k] ?? k} />
+            <GroupCard title="By profile" rows={d!.byProfile} bnbUsd={bnbUsd} label={(k) => (k === demo ? 'Demo' : (PROFILE_LABEL[k] ?? k))} />
+            <GroupCard title="By exit" rows={d!.byExit} bnbUsd={bnbUsd} label={(k) => ({ 'take-profit': 'Take profit', 'stop-loss': 'Stop loss', trailing: 'Trailing', time: 'Time', emergency: 'Emergency', manual: 'Manual', recovered: 'Recovered (was trapped)', trapped: 'Trapped' })[k] ?? k} />
           </Section>
         </>
       )}
@@ -210,5 +221,18 @@ function GroupCard({ title, rows, bnbUsd, label }: { title: string; rows: Record
         </table>
       )}
     </Card>
+  );
+}
+
+/** Admin (owner wallet): the whole bot. Everyone else: only their own share, from the contract. */
+export function PnlPage() {
+  const { isAdmin } = useRole();
+  if (isAdmin) return <AllPnl />;
+  return (
+    <Section className="pt-4 pb-8">
+      <WalletGate title="Your PnL" why="Connect your wallet to see every trade the bot ran for you and what it made or lost.">
+        <MyPnl />
+      </WalletGate>
+    </Section>
   );
 }

@@ -1,12 +1,14 @@
-// Settings: appearance (this device) and the connection chain web → API → DB / Redis → engine.
+// Settings: My account (the connected wallet's EarlyBird setup), appearance (this device), and System
+// settings (control, live trading, trade size, connections), shown to the admin wallet only.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useControl, useHealth } from '../components/Shell';
 import { LiveArmForm, useLiveArm } from '../components/TradingControls';
 import { AccentPicker, ModeSwitch } from '../components/ThemeControls';
-import { Badge, Card, Section } from '../components/ui';
+import { Badge, Card, Notice, Section } from '../components/ui';
 import { useUi } from '../components/Ui';
 import { api, controlToken, type LiveBook, type SizeKey, type TradeSizes } from '../lib/api';
+import { AssetsSection } from '../components/AssetsCard';
 
 /** `status` replaces the OK / Down badge where those words don't fit (e.g. LIVE armed). */
 function Line({ label, ok, children, status }: { label: string; ok: boolean | undefined; children?: ReactNode; status?: { text: string; tone: 'ok' | 'danger' | 'neutral' } }) {
@@ -38,7 +40,8 @@ export function Settings() {
   const known = !h.isPending;
 
   return (
-    <Section className="grid gap-4 pt-4 pb-8 lg:grid-cols-2">
+    <>
+    <Section className="grid gap-4 pt-6 pb-2 lg:grid-cols-2">
       <Card title="Appearance" subtitle="Saved on this device.">
         <div className="space-y-4">
           <ModeSwitch />
@@ -48,7 +51,16 @@ export function Settings() {
           </div>
         </div>
       </Card>
-
+    </Section>
+    <Section className="pt-6 pb-8">
+      <h2 className="mb-3 text-[17px] font-extrabold">System settings</h2>
+      {(
+    <>
+    <h3 className="mb-3 text-[15px] font-bold">Assets</h3>
+    <div className="mb-6">
+      <AssetsSection />
+    </div>
+    <div className="grid gap-4 lg:grid-cols-2">
       <ControlCard />
 
       <LiveCard />
@@ -74,7 +86,11 @@ export function Settings() {
           WebSocket /ws · {live.liveCount} launches this session
         </Line>
       </Card>
+    </div>
+    </>
+      )}
     </Section>
+    </>
   );
 }
 
@@ -198,6 +214,11 @@ function LiveCard() {
       <Line label="Engine mode" ok={e ? e.mode === 'LIVE' : undefined}>
         {e ? (e.mode === 'LIVE' ? 'MODE=LIVE' : 'MODE=PAPER: nothing can be signed') : 'No engine heartbeat'}
       </Line>
+      {e?.mode !== 'LIVE' && live?.hot && (
+        <Line label="Hot wallet" ok={undefined}>
+          <span className="font-mono text-[11.5px]">{live.hot}</span> · {live.hotBalanceBnb === null ? '–' : `${live.hotBalanceBnb.toFixed(4)} BNB`} · watch only
+        </Line>
+      )}
       {e?.mode === 'LIVE' && (
         <>
           <Line label="Boot checks" ok={live ? live.ready : undefined}>

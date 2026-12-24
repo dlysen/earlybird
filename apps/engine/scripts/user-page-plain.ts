@@ -34,7 +34,7 @@ if (((await client.getCode({ address: MULTICALL3 })) ?? '0x').length <= 2) {
   console.log('Multicall3 added');
 } else console.log('Multicall3 already there');
 
-const art = JSON.parse(readFileSync(new URL('../../../../../chain/out/EarlyBirdExecutor.sol/EarlyBirdExecutor.json', import.meta.url), 'utf8'));
+const art = JSON.parse(readFileSync(`${process.env.CHAIN_DIR ?? '/volume2/BlockChain/chain'}/out/EarlyBirdExecutor.sol/EarlyBirdExecutor.json`, 'utf8') /* chain/ moved 2026-12-19; Mac: CHAIN_DIR=/Volumes/BlockChain/chain */);
 const hash = await createWalletClient({ account: owner, transport: http(RPC), chain }).deployContract({
   abi: art.abi,
   bytecode: art.bytecode.object as Hex,

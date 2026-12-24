@@ -11,6 +11,7 @@
  * - POST /control/live/request       LIVE step 1 {book?}: one-time code (engine must be MODE=LIVE and ready)
  * - POST /control/live/confirm       LIVE step 2: {book?, code, phrase: "GO LIVE"} → that book armed
  * - POST /control/live/disarm        {book?}: that book back to PAPER (always allowed)
+ * - POST /control/demo {on, lane?}   demo mode: a shadow lane shown as the book; ON disarms every LIVE book
  *
  * `book` = 'sniper' (the live feed's real book, the default) or 'scout' (Scout buys); each has its own
  * arm, code and audit. MODE=PAPER keeps both on paper (request is refused).
@@ -20,7 +21,7 @@
  */
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { schema, type Db } from '@lh/db';
-import { LIVE_BOOKS, LIVE_CHALLENGE_TTL_SEC, LIVE_PHRASE, LiveBookSchema, liveChallengeKey, liveKey, parseArm, sendCommand, type LiveArm, type LiveBook } from '@lh/shared';
+import { DEMO_KEY, DEMO_LANES, DemoLaneSchema, LIVE_BOOKS, LIVE_CHALLENGE_TTL_SEC, LIVE_PHRASE, LiveBookSchema, liveChallengeKey, liveKey, parseArm, parseDemo, sendCommand, type DemoState, type LiveArm, type LiveBook } from '@lh/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { z } from 'zod';
@@ -46,11 +47,18 @@ export const isOn = (v: string | null) => v !== null && v !== '' && v !== '0';
 const SellBody = z.object({ pct: z.coerce.number().int().min(1).max(100) });
 const ConfirmBody = z.object({ book: LiveBookSchema.default('sniper'), code: z.string().min(1).max(32), phrase: z.string().max(32) });
 const BookBody = z.object({ book: LiveBookSchema.default('sniper') });
+/** Hot wallet -> cold wallet sweep. No destination field: the engine always sends to the cold wallet. */
+const SweepBody = z.object({
+  asset: z.enum(['bnb', 'token']),
+  token: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
+  amount: z.union([z.literal('all'), z.string().regex(/^[1-9][0-9]{0,40}$/)]),
+});
 /** `book` from the body (default sniper); null = not a known book. */
 const bookOf = (body: unknown): LiveBook | null => {
   const b = BookBody.safeParse(body ?? {});
   return b.success ? b.data.book : null;
 };
+const DemoBody = z.object({ on: z.boolean(), lane: DemoLaneSchema.default(DEMO_LANES[0]) });
 const offArm = { armed: false, by: null, at: null };
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
 const newCode = () => Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
@@ -100,10 +108,12 @@ export function registerControl(app: FastifyInstance, deps: ControlDeps): void {
   app.get('/control', async () => {
     let kill: boolean | null = null;
     const arms: Record<LiveBook, LiveArm | null> = { sniper: null, scout: null };
+    let demo: DemoState | null = null;
     try {
       if (deps.redis) {
-        const [k, ...ls] = await Promise.all([deps.redis.get(KILL_KEY), ...LIVE_BOOKS.map((b) => deps.redis!.get(liveKey(b)))]);
+        const [k, dm, ...ls] = await Promise.all([deps.redis.get(KILL_KEY), deps.redis.get(DEMO_KEY), ...LIVE_BOOKS.map((b) => deps.redis!.get(liveKey(b)))]);
         kill = isOn(k);
+        demo = parseDemo(dm);
         LIVE_BOOKS.forEach((b, i) => (arms[b] = parseArm(ls[i] ?? null)));
       }
     } catch {
@@ -111,11 +121,12 @@ export function registerControl(app: FastifyInstance, deps: ControlDeps): void {
     }
     const view = (a: LiveArm | null) => (a ? { armed: true, by: a.by, at: a.at } : offArm);
     // `live` = the sniper book (older dashboards); `books` = each book's arm
-    return { kill, controlEnabled: !!token, live: view(arms.sniper), books: { sniper: view(arms.sniper), scout: view(arms.scout) } };
+    return { kill, controlEnabled: !!token, live: view(arms.sniper), books: { sniper: view(arms.sniper), scout: view(arms.scout) }, demo };
   });
 
   /** Why the engine can't be armed right now (null = it can). */
   const notArmable = async (): Promise<string | null> => {
+    if (parseDemo(await deps.redis!.get(DEMO_KEY))) return 'demo mode is on: turn it off first';
     const h = await deps.redis!.get(HEALTH_KEY);
     if (!h) return 'engine is down (no heartbeat)';
     let e: EngineLive;
@@ -165,6 +176,11 @@ export function registerControl(app: FastifyInstance, deps: ControlDeps): void {
     if (why) return reply.code(409).send({ error: why });
     const arm: LiveArm = { armed: true, by, at: Date.now() };
     await deps.redis!.set(liveKey(book), JSON.stringify(arm));
+    // demo mode switched on between the check above and this write: demo wins
+    if (parseDemo(await deps.redis!.get(DEMO_KEY))) {
+      await deps.redis!.del(liveKey(book));
+      return reply.code(409).send({ error: 'demo mode is on: turn it off first' });
+    }
     audit(auditKey('live.arm', book), { armed: false }, { armed: true }, by);
     return { book, armed: true, by, at: arm.at };
   });
@@ -177,6 +193,32 @@ export function registerControl(app: FastifyInstance, deps: ControlDeps): void {
     await deps.redis!.del(liveKey(book), liveChallengeKey(book));
     audit(auditKey('live.disarm', book), { armed: !!before }, { armed: false }, who(req));
     return { book, armed: false };
+  });
+
+  app.post('/control/demo', async (req, reply) => {
+    if (!(await guard(req, reply))) return;
+    const b = DemoBody.safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: `on (true/false) required; lane one of ${DEMO_LANES.join(', ')}` });
+    const by = who(req);
+    const before = parseDemo(await deps.redis!.get(DEMO_KEY));
+    if (!b.data.on) {
+      await deps.redis!.del(DEMO_KEY);
+      audit('control.demo', before, null, by);
+      return { demo: null, disarmed: [] };
+    }
+    const demo: DemoState = { lane: b.data.lane, by, at: Date.now() };
+    // demo first, then the arms: a confirm racing this one is refused, or its arm is deleted here
+    await deps.redis!.set(DEMO_KEY, JSON.stringify(demo));
+    const disarmed: LiveBook[] = [];
+    for (const book of LIVE_BOOKS) {
+      const armed = !!parseArm(await deps.redis!.get(liveKey(book)));
+      await deps.redis!.del(liveKey(book), liveChallengeKey(book));
+      if (!armed) continue;
+      disarmed.push(book);
+      audit(auditKey('live.disarm', book), { armed: true }, { armed: false, why: 'demo mode' }, by);
+    }
+    audit('control.demo', before, demo, by);
+    return { demo, disarmed };
   });
 
   /** Lets the dashboard test a saved token without changing anything. */
@@ -218,6 +260,17 @@ export function registerControl(app: FastifyInstance, deps: ControlDeps): void {
 
   app.post<{ Params: { id: string } }>('/positions/:id/sell', (req, reply) => sell(req, reply, false));
   app.post<{ Params: { id: string } }>('/positions/:id/emergency', (req, reply) => sell(req, reply, true));
+
+  /** Admin: send BNB or a token from the hot wallet to the cold wallet (engine + signer re-check it). */
+  app.post('/control/sweep', async (req, reply) => {
+    if (!(await guard(req, reply))) return;
+    const b = SweepBody.safeParse(req.body ?? {});
+    if (!b.success || (b.data.asset === 'token' && !b.data.token)) return reply.code(400).send({ error: "asset 'bnb' | 'token' (+ token), amount = wei/units string or 'all'" });
+    const by = who(req);
+    const r = await sendCommand(deps.redis!, { cmd: 'sweep', ...b.data, by }, { timeoutMs: 45_000 });
+    audit('wallet.sweep', null, { ...b.data, ok: r.ok, message: r.message }, by);
+    return reply.code(r.ok ? 202 : 409).send(r);
+  });
 
   /** Retry selling a TRAPPED position (the engine checks the pool, our balance and a sell sim first). */
   app.post<{ Params: { id: string } }>('/positions/:id/recover', async (req, reply) => {

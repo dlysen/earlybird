@@ -129,7 +129,7 @@ launchhunter/
 │  ├─ src/LHExecutor.sol          # guarded buy/sell executor
 │  ├─ src/LHProbe.sol             # sim-only probe (deployed via stateOverride code injection, never on-chain)
 │  └─ test/                       # Foundry *.t.sol: BSC mainnet-fork tests incl. honeypot fixtures
-│                                 # (source of truth here; synced to ../../chain/{src,test}/ntls/ to run — /chain-test ntls)
+│                                 # (source of truth here; synced to $CHAIN/{src,test}/ntls/ (/volume2/BlockChain/chain) to run — /chain-test ntls)
 ├─ apps/
 │  ├─ engine/
 │  │  ├─ src/discovery/           # v2.ts v3.ts infinity.ts fourmeme.ts flap.ts tradingEnabled.ts mempool.ts
@@ -399,7 +399,7 @@ BLOXROUTE_AUTH=...               # if used
 EXECUTOR_ADDRESS=0x...
 SIGNER_SOCKET=/run/lh/signer.sock
 KEYSTORE_PATH=/secrets/hot.json  # signer container only
-COLD_WALLET=0x...
+COLD_WALLET_ADDRESS=0x...
 DEV_DB_HOST=192.168.100.79          # from `make db-create PROJECT=ntls`
 DEV_DB_PORT=3306
 DEV_DB_NAME=ntls_dev

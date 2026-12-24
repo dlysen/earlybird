@@ -3,11 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Siren } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
+import { useRole } from '../wallet/role';
 import { useControl, useHealth } from '../components/Shell';
 import { useUi } from '../components/Ui';
 import { Badge, Card, Notice, Section, Spinner } from '../components/ui';
+import { useDemoLane } from '../components/DemoCard';
 import { RetrySellButton } from '../components/RetrySellButton';
-import { api, controlToken, type Position, type SellOrder, type SellOrderIn } from '../lib/api';
+import { api, controlToken, DEMO_LANE_LABEL, type DemoLane, type Position, type SellOrder, type SellOrderIn } from '../lib/api';
 import { TokenLinks } from '../components/TokenLinks';
 import { bscscan } from '../lib/format';
 import { Bnb, Pct, ProfileBadge, StatusBadge, exitLabel, holdTime, mult } from '../lib/trading';
@@ -23,6 +25,8 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 export function PositionDetail() {
   const { id = '' } = useParams();
+  const { isAdmin } = useRole();
+  const demo = useDemoLane();
   const q = useQuery({ queryKey: ['position', id], queryFn: () => api.position(id), refetchInterval: 10_000 });
   const bnbUsd = useHealth().data?.engine?.bnbUsd;
   if (q.isPending) return <Spinner label="Loading position" />;
@@ -64,7 +68,7 @@ export function PositionDetail() {
             {p.profile === 'scout' && p.exitMode !== 'auto' ? (
               <Row label="Exits">manual: you sell; only the emergency exits run on their own</Row>
             ) : (
-              <Row label="Take profit">{p.rungsHit} of 2 rungs (50% at 2x, 25% at 4x, rest trails 30%)</Row>
+              <Row label="Take profit">{p.profile && p.profile in DEMO_LANE_LABEL ? DEMO_LANE_LABEL[p.profile as DemoLane] : <>{p.rungsHit} of 2 rungs (50% at 2x, 25% at 4x, rest trails 30%)</>}</Row>
             )}
             {p.status !== 'open' && (
               <Row label="Exit">
@@ -74,9 +78,17 @@ export function PositionDetail() {
             )}
           </dl>
         </Card>
-        {p.status === 'open' && !p.profile?.startsWith('shadow-') && <Actions p={p} />}
-        {p.profile === 'scout' && <SellOrdersCard p={p} />}
-        {p.status === 'open' && p.profile === 'scout' && <ExitModeCard p={p} />}
+        {!isAdmin && (
+          <Card title="Managed by the bot" className="lg:col-span-2">
+            <p className="text-[13px] text-muted">
+              The bot runs this position's exits. A buy you asked for is its own position; on a live-feed buy shared by several members the amounts are the whole trade. To leave early, use{' '}
+              <b>Exit</b> on your position in <Link to="/positions" className="font-medium underline">Positions</Link>; your payout goes straight to your wallet.
+            </p>
+          </Card>
+        )}
+        {isAdmin && p.status === 'open' && (!p.profile?.startsWith('shadow-') || p.profile === demo) && <Actions p={p} />}
+        {isAdmin && p.profile === 'scout' && <SellOrdersCard p={p} />}
+        {isAdmin && p.status === 'open' && p.profile === 'scout' && <ExitModeCard p={p} />}
         {p.status === 'trapped' && !p.profile?.startsWith('shadow-') && (
           <div className="pt-2">
             <RetrySellButton p={p} className="btn btn-ghost btn-sm" />

@@ -1,14 +1,17 @@
 // The app shell (adapted from trading-hub): Lumen's mobile shell (header, tab bar, drawer, sheets, toasts)
 // below 1024px, and the desktop layout at lg: fixed sidebar + top bar (= the spec's control bar).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Crosshair, Menu, OctagonX, Palette, Radio, Settings as SettingsIcon, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bird, ChevronRight, Lock, Crosshair, Menu, OctagonX, Palette, Radio, Settings as SettingsIcon, X } from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { api, controlToken, LIVE_BOOK_LABEL, type Health, type LiveBook } from '../lib/api';
 import { useLive, type LiveState } from '../lib/live';
-import { GROUP_LABEL, NAV, TABS, navFor, type NavItem } from '../lib/nav';
+import { GROUP_LABEL, NAV, PUBLIC_PATHS, TABS, navFor, type NavItem } from '../lib/nav';
+import { useAccount } from 'wagmi';
 import { useThemeState } from '../lib/theme';
 import { AccentPicker, ModeSwitch, ThemeToggleButton } from './ThemeControls';
+import { ConnectButton } from '../wallet/WalletUi';
+import { useRole } from '../wallet/role';
 import { Sheet, UiContext, useUi, type UiState } from './Ui';
 import { cx } from './ui';
 
@@ -20,9 +23,9 @@ function Brand({ light }: { light?: boolean }) {
   return (
     <span className="flex items-center gap-2.5">
       <span className={cx('grid size-9 place-items-center rounded-xl', light ? 'bg-white/20 backdrop-blur' : 'bg-linear-to-br from-brand to-brand-2 text-on-brand shadow-glow')}>
-        <Crosshair className="size-[18px]" />
+        <Bird className="size-[18px]" />
       </span>
-      <span className="text-[15px] font-extrabold tracking-tight">LaunchHunter</span>
+      <span className="text-[15px] font-extrabold tracking-tight">EarlyBird</span>
     </span>
   );
 }
@@ -45,9 +48,11 @@ function SystemPill() {
 }
 
 /** What the real book is doing right now: LIVE only when MODE=LIVE, ready and armed; else PAPER. */
-export function useTradingMode(): { live: boolean; label: 'LIVE' | 'PAPER'; detail: string } {
+export function useTradingMode(): { live: boolean; label: 'LIVE' | 'PAPER' | 'DEMO'; detail: string } {
+  const demo = useControl().data?.demo;
   const e = useHealth().data?.engine;
   const l = e?.live;
+  if (demo) return { live: false, label: 'DEMO', detail: 'demo mode: simulated trades, no real buys' };
   const live = e?.mode === 'LIVE' && !!l?.ready && !!l?.armed;
   return {
     live,
@@ -58,9 +63,16 @@ export function useTradingMode(): { live: boolean; label: 'LIVE' | 'PAPER'; deta
 
 function ModePill() {
   const h = useHealth();
+  const demo = useControl().data?.demo;
   const e = h.data?.engine;
   const mode = e?.mode ?? 'PAPER';
   const live = e?.live;
+  if (demo)
+    return (
+      <span className="status-pill tone-info" title="Demo mode: positions and PnL are simulated trades, no real buys">
+        DEMO
+      </span>
+    );
   if (mode !== 'LIVE')
     return (
       <span className="status-pill tone-info" title="Paper mode: nothing is signed">
@@ -153,12 +165,13 @@ function KillButton({ block }: { block?: boolean }) {
 
 // ------------------------------------------------------------------ navigation
 function NavSections({ onNavigate }: { onNavigate?: () => void }) {
+  const { isAdmin } = useRole();
   return (
     <>
       {(['watch', 'trade', 'tune'] as const).map((g) => (
         <div key={g}>
           <p className="th-nav-label">{GROUP_LABEL[g]}</p>
-          {NAV.filter((n) => n.group === g).map((n) => (
+          {NAV.filter((n) => n.group === g && (!n.admin || isAdmin)).map((n) => (
             <NavRow key={n.path} item={n} onNavigate={onNavigate} />
           ))}
         </div>
@@ -169,12 +182,15 @@ function NavSections({ onNavigate }: { onNavigate?: () => void }) {
 
 function NavRow({ item, onNavigate }: { item: NavItem; onNavigate?: (() => void) | undefined }) {
   const Icon = item.icon;
+  const { isConnected } = useAccount();
+  const locked = !isConnected && !PUBLIC_PATHS.has(item.path);
   return (
     <NavLink to={item.path} end={item.path === '/'} onClick={onNavigate} className={({ isActive }) => cx('menu-link', isActive && 'is-active')}>
       <span className="icon-box icon-box-sm">
         <Icon className="size-[18px]" />
       </span>
       <span className="min-w-0 flex-1 truncate">{item.label}</span>
+      {locked && <Lock className="size-3.5 opacity-60" aria-label="Connect a wallet to open" />}
       {item.ready ? <ChevronRight className="lg:hidden" /> : <span className="tag">P{item.phase}</span>}
     </NavLink>
   );
@@ -190,6 +206,7 @@ function MobileHeader({ title, onMenu }: { title: string; onMenu: () => void }) 
           <Menu className="size-5" />
         </button>
         <span className="header-title">{title}</span>
+        <ConnectButton />
         <button type="button" className="head-btn" onClick={() => openSheet('status')} aria-label="Status">
           <Radio className="size-5" />
         </button>
@@ -296,13 +313,13 @@ function StatusSheet() {
         <button type="button" className="btn btn-neutral btn-block" onClick={() => openSheet('appearance')}>
           <Palette /> Appearance
         </button>
-        <button type="button" className="btn btn-neutral btn-block" onClick={() => go('/settings')}>
-          <SettingsIcon /> Settings
-        </button>
+        <SettingsOrAccount go={go} />
       </div>
-      <div className="px-4 pb-2">
-        <KillButton block />
-      </div>
+      <AdminOnly>
+        <div className="px-4 pb-2">
+          <KillButton block />
+        </div>
+      </AdminOnly>
     </Sheet>
   );
 }
@@ -324,6 +341,21 @@ function Sidebar() {
   );
 }
 
+/** Shows its children only to the admin (the executor owner wallet). */
+/** Admin: Settings. Everyone else: their own account. */
+function SettingsOrAccount({ go }: { go: (path: string) => void }) {
+  const admin = useRole().isAdmin;
+  return (
+    <button type="button" className="btn btn-neutral btn-block" onClick={() => go(admin ? '/settings' : '/account')}>
+      <SettingsIcon /> {admin ? 'Settings' : 'My account'}
+    </button>
+  );
+}
+
+export function AdminOnly({ children }: { children: ReactNode }) {
+  return useRole().isAdmin ? <>{children}</> : null;
+}
+
 function Topbar({ item }: { item: NavItem | undefined }) {
   const { openSheet } = useUi();
   return (
@@ -336,11 +368,14 @@ function Topbar({ item }: { item: NavItem | undefined }) {
       <ModePill />
       <LagPill />
       <LivePill />
-      <KillButton />
+      <AdminOnly>
+        <KillButton />
+      </AdminOnly>
       <button type="button" className="head-btn" onClick={() => openSheet('appearance')} aria-label="Appearance">
         <Palette className="size-5" />
       </button>
       <ThemeToggleButton />
+      <ConnectButton />
     </header>
   );
 }
@@ -415,7 +450,7 @@ export function Shell() {
       <Sidebar />
       <div className="th-main">
         <div className="app">
-          <MobileHeader title={item?.label ?? 'LaunchHunter'} onMenu={() => setDrawerOpen(true)} />
+          <MobileHeader title={item?.label ?? 'EarlyBird'} onMenu={() => setDrawerOpen(true)} />
           <Topbar item={item} />
           <main className="page" id="main">
             <div className="th-content">

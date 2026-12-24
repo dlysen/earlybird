@@ -12,12 +12,19 @@
  *                                 caps within the signer's own limits, a deadline block, minTokensPerUsdt > 0
  *   2. EarlyBirdExecutor.sellLot  value 0, bps 1..10000
  *   3. EarlyBirdExecutor.refundGas value 1..maxRefundWei, counted against the daily value cap
- *   4. plain BNB to COLD_WALLET (sweep of operator float), no data
+ *   4. plain BNB to COLD_WALLET_ADDRESS (sweep of operator float), no data
+ *   5. ERC-20 transfer(COLD_WALLET_ADDRESS, amount) on a token contract (a token that landed on the hot
+ *      wallet): value 0, recipient fixed to the cold wallet, gas ≤ TOKEN_SWEEP_MAX_GAS
  * Always: chainId fixed, legacy or EIP-1559 only (no EIP-7702 authorizations, no blobs),
  * gas limit and gas price capped, a per-minute rate limit.
  */
 import { EB_EXECUTOR_ABI, EB_SELECTORS } from '@lh/chain';
-import { decodeFunctionData, getAddress, type Address, type Hex } from 'viem';
+import { decodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem';
+
+/** Token sweeps call a contract we don't control: keep their gas small so they can't be used to burn the float. */
+export const TOKEN_SWEEP_MAX_GAS = 150_000n;
+const ERC20_TRANSFER_ABI = parseAbi(['function transfer(address to, uint256 amount) returns (bool)']);
+const ERC20_TRANSFER = '0xa9059cbb';
 import { z } from 'zod';
 
 const addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
@@ -92,6 +99,21 @@ export function checkTx(tx: TxRequest, cfg: PolicyConfig, st: PolicyState, now =
     if (data !== '0x') return no('calls to the cold wallet are not allowed, only plain transfers');
     if (value === 0n) return no('empty sweep');
     return { ok: true, kind: 'sweep', spendWei: 0n, summary: `sweep ${value} wei to cold` };
+  }
+  // 5. token sweep to cold (only an ERC-20 transfer whose recipient is the cold wallet)
+  if (to !== getAddress(cfg.executor) && data.slice(0, 10).toLowerCase() === ERC20_TRANSFER) {
+    if (value !== 0n) return no('token sweep must not carry BNB');
+    if (gas > TOKEN_SWEEP_MAX_GAS) return no(`token sweep gas above ${TOKEN_SWEEP_MAX_GAS}`);
+    if (data.length !== 2 + 8 + 128) return no('token sweep data is not a plain transfer(address,uint256)');
+    let args: readonly [Address, bigint];
+    try {
+      args = decodeFunctionData({ abi: ERC20_TRANSFER_ABI, data }).args;
+    } catch {
+      return no('token sweep data does not decode');
+    }
+    if (getAddress(args[0]) !== getAddress(cfg.coldWallet)) return no(`token sweep recipient ${args[0]} is not the cold wallet`);
+    if (args[1] === 0n) return no('empty token sweep');
+    return { ok: true, kind: 'sweep', spendWei: 0n, summary: `sweep ${args[1]} of token ${to} to cold` };
   }
   if (to !== getAddress(cfg.executor)) return no(`destination ${to} is not the executor or the cold wallet`);
 

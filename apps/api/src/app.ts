@@ -21,6 +21,9 @@ import { z } from 'zod';
 import { registerControl } from './control';
 import { registerBuilders } from './builders';
 import { registerFlags } from './flags';
+import { registerHistory } from './history';
+import { registerMembers } from './members';
+import { registerMarket } from './market';
 import { registerScout, SCOUT_CHANNEL } from './scout';
 import { registerSettings } from './settings';
 import { POSITIONS_CHANNEL, positionMsg, registerTrading } from './trading';
@@ -378,6 +381,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   registerTrading(app, deps.db);
   registerBuilders(app, deps.db);
+  registerHistory(app, deps.db);
+  registerMembers(app, { db: deps.db, redis: deps.redis });
+  registerMarket(app);
   registerControl(app, { db: deps.db, redis: deps.redis, token: deps.apiToken });
   registerFlags(app, { db: deps.db, token: deps.apiToken });
   registerScout(app, { db: deps.db, redis: deps.redis, token: deps.apiToken });

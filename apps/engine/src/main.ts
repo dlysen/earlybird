@@ -1,5 +1,7 @@
 import { addressBook, createChainClients, headDelta, HeadMonitor } from '@lh/chain';
-import { effectiveSizes, loadConfig, loadDbConfig, parseTradeSizes, TRADE_SIZES_KEY, type EffectiveSizes, type HeadSample, type LaunchEvent, type TradeSizes } from '@lh/shared';
+import { pickSuffixes } from './risk/learnSuffix';
+import { NonceBook, verifyMemberBuy, type MemberBuyRequest } from './users/memberBuy';
+import { DEMO_KEY, effectiveSizes, loadConfig, loadDbConfig, parseDemo, parseTradeSizes, TRADE_SIZES_KEY, type EffectiveSizes, type HeadSample, type LaunchEvent, type TradeSizes } from '@lh/shared';
 import { BnbPriceFeed, createDiscovery, subscribeLogs } from './discovery/index';
 import { Guards } from './guards';
 import { DbSink } from './sinks/db';
@@ -101,6 +103,42 @@ const loadFlags = async () => {
 if (db) {
   void loadFlags().catch((e: Error) => log(`[flags] load failed: ${errMsg(e)}`));
   setInterval(() => void loadFlags().catch(() => {}), 15_000).unref();
+}
+const memberNonces = new NonceBook();
+/**
+ * A member's own buy: the signature must recover to `user`, for this chain and this executor, unexpired and
+ * unused (users/memberBuy.ts). Then a LIVE Scout buy for that member only, sized by their on-chain risk share.
+ */
+const memberBuy = async (c: MemberBuyRequest & { by: string }): Promise<{ ok: boolean; message: string }> => {
+  const executor = liveGate.executorAddress;
+  if (!executor) return { ok: false, message: 'LIVE is not configured' };
+  const v = await verifyMemberBuy(c, { chainId: cfg.CHAIN_ID, executor, nonces: memberNonces });
+  if (!v.ok) return v;
+  const { user, token } = v;
+  if (!scoutBuyer) return { ok: false, message: 'Scout is off' };
+  if (!liveGate.entry('scout')?.active()) return { ok: false, message: 'member buys are LIVE only, and Scout is on paper now' };
+  const share = await liveGate.shareOf(user).catch((e: Error) => ({ ok: false as const, message: `could not read your share: ${errMsg(e)}` }));
+  if (!share.ok) return share;
+  const bnb = Number(share.bnbWei) / 1e18;
+  const r = await scoutBuyer.buy(token, bnb, 'manual', `member ${user.slice(0, 10)}`, user);
+  const usdt = (Number(share.usdtWei) / 1e18).toFixed(4);
+  log(`[member] buy ${token} for ${user} (${usdt} USDT ≈ ${bnb.toFixed(6)} BNB): ${r.message}`);
+  if (r.ok) redis?.publishAlert({ kind: 'manual', text: `MEMBER BUY ${scout?.get(token.toLowerCase())?.symbol ?? token} ${usdt} USDT for ${user}: ${r.message}`.slice(0, 300) });
+  return { ok: r.ok, message: r.ok ? `bought ${usdt} USDT of your share: ${r.message}` : r.message };
+};
+
+/** Hourly: flag address suffixes we keep losing on (risk/learnSuffix.ts: our results, not rug rates). */
+const learnSuffixes = async () => {
+  if (!db || !cfg.RED_FLAG_LEARN_SUFFIX) return;
+  const [stats, known] = await Promise.all([db.suffixStats(cfg.RED_FLAG_SUFFIX_DAYS), db.flaggedSuffixes()]);
+  const picks = pickSuffixes(stats, known, { minTokens: cfg.RED_FLAG_SUFFIX_MIN_TOKENS, minTrappedPct: cfg.RED_FLAG_SUFFIX_MIN_TRAPPED_PCT }, cfg.RED_FLAG_SUFFIX_DAYS);
+  let added = 0;
+  for (const p of picks) if (await db.addFlag({ kind: 'suffix', value: p.suffix, reason: p.reason.slice(0, 250), source: 'auto' }).catch(() => false)) (added++, log(`[flags] learned suffix …${p.suffix}: ${p.reason}`));
+  if (added) void loadFlags().catch(() => {});
+};
+if (db) {
+  setTimeout(() => void learnSuffixes().catch((e: Error) => log(`[flags] suffix learning failed: ${errMsg(e)}`)), 120_000).unref();
+  setInterval(() => void learnSuffixes().catch((e: Error) => log(`[flags] suffix learning failed: ${errMsg(e)}`)), 3_600_000).unref();
 }
 const originOf = (l: { id: string; token: Address; txHash?: `0x${string}` | undefined }): Promise<Origin> => {
   let o = origins.get(l.id);
@@ -303,6 +341,29 @@ const liveGate = new LiveGate({
   wbnb: book.WBNB,
   maxBnbPerTrade: cfg.MAX_BNB_PER_TRADE,
   client: clients.http,
+  logsClient: clients.ws ?? clients.http,
+  userStore: db
+    ? (executor) => {
+        const key = `eb.users.${cfg.CHAIN_ID}.${executor.toLowerCase()}`;
+        return {
+          load: async () => (await db!.configValue(key)) as { users: string[]; scannedTo: string } | null,
+          save: (v) => db!.setConfigValue(key, v),
+        };
+      }
+    : undefined,
+  eventStore: db
+    ? (executor) => {
+        const key = `eb.events.${cfg.CHAIN_ID}.${executor.toLowerCase()}`;
+        return {
+          loadPosition: async () => {
+            const v = (await db!.configValue(key)) as { scannedTo?: string } | null;
+            return v?.scannedTo ? BigInt(v.scannedTo) : null;
+          },
+          savePosition: (b) => db!.setConfigValue(key, { scannedTo: b.toString() }),
+          write: (rows) => db!.writeEbEvents(rows),
+        };
+      }
+    : undefined,
   gasPrice: () => gasPriceWei,
   readArm: (book) => (redis ? redis.liveArm(book) : Promise.resolve(null)),
   log,
@@ -726,7 +787,7 @@ applySizes(
 );
 /** Auto mode: one buy per token, the first time a check finds it passing (and research when required). */
 const scoutAutoBuy = async (r: ScoutRow) => {
-  if (scoutMode !== 'auto' || !scoutBuyer || r.autoBought || scoutManager.holds(r.token as Address)) return;
+  if (scoutMode !== 'auto' || !scoutBuyer || r.autoBought || scoutManager.holds(r.token as Address, true)) return;
   if (cfg.SCOUT_AUTOBUY_NEED_RESEARCH && r.research !== 'legit') {
     // ask the API to research it (it owns the Claude key and the daily cap); the buy waits for "legit"
     if (!r.research) void redis?.set(`lh:scout:research:want:${r.token}`, String(Date.now())).catch(() => {});
@@ -743,12 +804,16 @@ const scoutAutoBuy = async (r: ScoutRow) => {
 };
 /** A held token failed the standard: auto-exit positions sell after SCOUT_EXIT_ON_FAIL failures in a row. */
 const scoutFailing = (r: ScoutRow) => {
-  const p = scoutManager.list().find((x) => x.token === r.token);
-  if (!p) return;
-  if (r.rugged) return scoutManager.flag(p.token as Address, `Scout: rugged (${r.failReason ?? 'LP'})`);
-  if (p.exitMode !== 'auto' || !cfg.SCOUT_EXIT_ON_FAIL || r.failStreak < cfg.SCOUT_EXIT_ON_FAIL) return;
-  const err = scoutManager.manualSell(p.id, 100, false, `scout: failed ${r.failedGate} ${r.failStreak}x`);
-  log(`[scout] ${r.symbol ?? r.token} failed the standard ${r.failStreak}x (${r.failedGate}: ${r.failReason}) → sell all: ${err ?? 'queued'}`);
+  // every open position in the token (the bot's and members'): each has its own lot and exit mode
+  const held = scoutManager.list().filter((x) => x.token === r.token);
+  if (!held.length) return;
+  if (r.rugged) return scoutManager.flag(r.token as Address, `Scout: rugged (${r.failReason ?? 'LP'})`);
+  if (!cfg.SCOUT_EXIT_ON_FAIL || r.failStreak < cfg.SCOUT_EXIT_ON_FAIL) return;
+  for (const p of held) {
+    if (p.exitMode !== 'auto') continue;
+    const err = scoutManager.manualSell(p.id, 100, false, `scout: failed ${r.failedGate} ${r.failStreak}x`);
+    log(`[scout] ${r.symbol ?? r.token} failed the standard ${r.failStreak}x (${r.failedGate}: ${r.failReason}) → sell all (pos ${p.id.slice(0, 8)}): ${err ?? 'queued'}`);
+  }
 };
 if (scout) void scout.start().catch((e: Error) => log(`[scout] start failed: ${errMsg(e)}`));
 else log(`[scout] off (${cfg.SCOUT ? 'needs the database' : 'SCOUT=false'})`);
@@ -788,6 +853,14 @@ redis?.onCommands((c) => {
       return r;
     });
   }
+  if (c.cmd === 'user-buy') return memberBuy(c);
+  if (c.cmd === 'sweep') {
+    // hot wallet -> cold wallet only (the signer enforces the recipient); dashboard only
+    if (!c.by.startsWith('dashboard')) return 'sweeps come from the dashboard only';
+    if (c.asset === 'token' && !c.token) return 'token address missing';
+    const amount = c.amount === 'all' ? ('all' as const) : BigInt(c.amount);
+    return liveGate.sweep(c.asset === 'bnb' ? { asset: 'bnb', amount } : { asset: 'token', token: c.token as `0x${string}`, amount }, c.by);
+  }
   if (c.cmd === 'trade-sizes') {
     // sizes only, dashboard only; the API saved them already (re-checked here against the caps)
     if (!c.by.startsWith('dashboard')) return 'trade sizes come from the dashboard only';
@@ -820,7 +893,16 @@ redis?.onCommands((c) => {
       return { ok: !m.startsWith('not yet') && !m.startsWith('no '), message: m };
     });
   }
-  if (shadowLanes.some((l) => l.manager.find(c.positionId))) return 'shadow positions are analysis only and follow their own exits';
+  const lane = shadowLanes.find((l) => l.manager.find(c.positionId));
+  if (lane) {
+    // demo mode: its lane is the book on screen, so its (simulated) positions can be sold by hand
+    return redis.get(DEMO_KEY).then((v) => {
+      if (parseDemo(v)?.lane !== lane.name) return { ok: false, message: 'shadow positions are analysis only and follow their own exits' };
+      const e = lane.manager.manualSell(c.positionId, c.pct, c.emergency, c.by);
+      log(`[cmd] demo ${c.emergency ? 'emergency' : `sell ${c.pct}%`} ${c.positionId} by ${c.by}: ${e ?? 'queued'}`);
+      return { ok: !e, message: e ?? 'queued: fills on the next block (demo)' };
+    });
+  }
   const book = scoutManager.find(c.positionId) ? scoutManager : manager;
   const p = book.find(c.positionId);
   const err = book.manualSell(c.positionId, c.pct, c.emergency, c.by);

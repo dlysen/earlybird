@@ -56,7 +56,7 @@ const bps = (d: number) => z.coerce.number().int().min(0).max(10_000).default(d)
 export const liveConfigSchema = z.object({
   EXECUTOR_ADDRESS: addr,
   HOT_WALLET_ADDRESS: addr,
-  COLD_WALLET: addr,
+  COLD_WALLET_ADDRESS: addr,
   SIGNER_SOCKET: z.string().default('/run/lh/signer.sock'),
   BUILDER_48CLUB_URL: optUrl,
   BUILDER_BLOCKRAZOR_URL: optUrl,
@@ -115,7 +115,7 @@ export function loadLiveConfig(env: NodeJS.ProcessEnv = process.env): { cfg: Liv
   if (!p.success) throw new Error(`Invalid LIVE config: ${p.error.issues.map((i) => i.path.join('.')).join(', ')}`);
   const cfg = p.data;
   if (cfg.LIVE_TIP_BNB > 0 && !cfg.LIVE_TIP_TO) throw new Error('Invalid LIVE config: LIVE_TIP_TO is required when LIVE_TIP_BNB > 0');
-  if (cfg.HOT_WALLET_ADDRESS.toLowerCase() === cfg.COLD_WALLET.toLowerCase()) throw new Error('Invalid LIVE config: hot and cold wallet are the same');
+  if (cfg.HOT_WALLET_ADDRESS.toLowerCase() === cfg.COLD_WALLET_ADDRESS.toLowerCase()) throw new Error('Invalid LIVE config: hot and cold wallet are the same');
   const builders: BuilderEndpoint[] = [];
   if (cfg.BUILDER_48CLUB_URL) builders.push({ name: '48club', url: cfg.BUILDER_48CLUB_URL, method: 'eth_sendRawTransaction' });
   if (cfg.BUILDER_BLOCKRAZOR_URL) {

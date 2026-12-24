@@ -6,6 +6,7 @@ import { useState, type FormEvent } from 'react';
 import { Badge, Button, Card, EmptyState, Field, Input, Notice, Section, Select, Spinner, Stat, Switch, cx } from '../components/ui';
 import { api, controlToken, type FlagKind, type RedFlag } from '../lib/api';
 import { clockTime } from '../lib/format';
+import { useRole } from '../wallet/role';
 
 const KIND_LABEL: Record<FlagKind, string> = {
   suffix: 'Address suffix',
@@ -37,6 +38,7 @@ export function RedFlags() {
   const patterns = all.filter((f) => f.kind !== 'wallet');
   const wallets = all.filter((f) => f.kind === 'wallet');
   const rows = show === 'patterns' ? patterns : wallets;
+  const { isAdmin } = useRole();
 
   return (
     <>
@@ -53,7 +55,7 @@ export function RedFlags() {
       </Section>
 
       <Section className="pt-4">
-        <AddFlag />
+        {isAdmin ? <AddFlag /> : <Notice tone="info">Only the admin wallet can add, switch off or delete red flags. The engine keeps learning new ones by itself.</Notice>}
       </Section>
 
       <Section className="pt-6 pb-8">
@@ -144,6 +146,7 @@ function AddFlag() {
 }
 
 function FlagRow({ f }: { f: RedFlag }) {
+  const { isAdmin } = useRole();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [err, setErr] = useState<string>();
@@ -163,10 +166,16 @@ function FlagRow({ f }: { f: RedFlag }) {
           {f.launches} launches · {pct(f.bad, f.launches)} rugged · {f.trapped} trapped · lane {roi(f.avgRoi)} · {f.hits} blocked
         </span>
         <span className="ml-auto flex items-center gap-2">
-          <Switch label={`Flag ${f.value} enabled`} checked={f.enabled} disabled={toggle.isPending} onChange={(e) => toggle.mutate(e.target.checked)} />
-          <Button size="xs" variant="ghost" aria-label="Delete flag" busy={del.isPending} onClick={() => confirm(`Delete this ${KIND_LABEL[f.kind].toLowerCase()} flag?`) && del.mutate()}>
-            <Trash2 className="size-4" />
-          </Button>
+          {isAdmin ? (
+            <>
+              <Switch label={`Flag ${f.value} enabled`} checked={f.enabled} disabled={toggle.isPending} onChange={(e) => toggle.mutate(e.target.checked)} />
+              <Button size="xs" variant="ghost" aria-label="Delete flag" busy={del.isPending} onClick={() => confirm(`Delete this ${KIND_LABEL[f.kind].toLowerCase()} flag?`) && del.mutate()}>
+                <Trash2 className="size-4" />
+              </Button>
+            </>
+          ) : (
+            <Badge tone={f.enabled ? 'danger' : 'neutral'}>{f.enabled ? 'on' : 'off'}</Badge>
+          )}
           <Button size="xs" variant="ghost" aria-label="Show matches" aria-expanded={open} onClick={() => setOpen(!open)}>
             <ChevronDown className={cx('size-4 transition-transform', open && 'rotate-180')} />
           </Button>

@@ -4,7 +4,7 @@ import { loadLiveConfig } from './live';
 const base = {
   EXECUTOR_ADDRESS: '0x' + '1'.repeat(40),
   HOT_WALLET_ADDRESS: '0x' + '2'.repeat(40),
-  COLD_WALLET: '0x' + '3'.repeat(40),
+  COLD_WALLET_ADDRESS: '0x' + '3'.repeat(40),
 };
 
 describe('loadLiveConfig builders', () => {

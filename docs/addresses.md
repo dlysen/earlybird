@@ -80,4 +80,14 @@ No documented rate limits on any of the four.
 
 | Contract | Address | Deploy | Check (2026-12-05) |
 |---|---|---|---|
-| LHExecutor | `0xd325412d277955BEaE171511d59D0958D2cbB463` | tx `0x64e7d262755c7225d48a63cd9b751990e55bc92da695202db3250ace491a78df`, block 137575459, from the hot wallet | runtime code = our build (immutables masked); `owner()` = hot `0xef7ac7a8759F738cbA69c70e92c220511ab6B467`, `COLD_WALLET()` = `0x91427Aad3a34baAFFa2C2cfE1dB67D43Ec3D9BC4`, `keeper()` = none, `WBNB()` OK. Record: `chain/deployments/ntls.56.json` |
+| LHExecutor | `0xd325412d277955BEaE171511d59D0958D2cbB463` | tx `0x64e7d262755c7225d48a63cd9b751990e55bc92da695202db3250ace491a78df`, block 137575459, from the hot wallet | runtime code = our build (immutables masked); `owner()` = hot `0xef7ac7a8759F738cbA69c70e92c220511ab6B467`, `COLD_WALLET_ADDRESS()` = `0x91427Aad3a34baAFFa2C2cfE1dB67D43Ec3D9BC4`, `keeper()` = none, `WBNB()` OK. Record: `chain/deployments/ntls.56.json` |
+
+## Popular tokens swap (2026-12-17)
+
+| Item | Address | Check (2026-12-17) |
+|---|---|---|
+| PancakeSwap V3 SwapRouter | `0x1b81D678ffb9C0263b24A97847620C99d213eB14` | `factory()` = V3 factory `0x0BFb…1865`, `WETH9()` = WBNB (cast, also confirmed by the auditor) |
+| PancakeSwap V3 QuoterV2 | `0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997` | `factory()` = V3 factory; quotes verified live (100 USDT → 1.75 SOL) |
+| EarlyBirdSwap | `0x70b588f70566C7F7c9aD4F941c44e309a8530E03` | Deployed 2026-12-18, block 139918086, tx `0xc665…c6e8`. owner + fee recipient = cold `0x9142…9BC4`, fee 30 bps (max 100), not paused; routers/WBNB/USDT read back. `VITE_SWAP_ADDRESS` set |
+
+Top-20 token list (BEP-20 addresses, decimals, Binance pair): `packages/shared/src/popular.ts`. Pools checked for depth on V2 and V3 the same day; TON, XLM, ATOM and ETC were dropped for thin pools.

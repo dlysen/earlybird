@@ -1,4 +1,5 @@
 // Scout tokens: 48 h+ tokens that keep passing the Scout standard (docs/scout.md).
+import { useRole } from '../wallet/role';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ShoppingCart, Telescope } from 'lucide-react';
 import { TokenLinks } from '../components/TokenLinks';
@@ -60,8 +61,12 @@ export function GateChips({ gates }: { gates: ScoutGate[] | null }) {
   );
 }
 
-/** Scout mode switch: manual at once; auto needs the code + typed AUTO. */
+/** Scout mode switch: manual at once; auto needs the code + typed AUTO. Admin only. */
 export function ScoutModeCard() {
+  return useRole().isAdmin ? <ScoutModeCardInner /> : null;
+}
+
+function ScoutModeCardInner() {
   const meta = useQuery({ queryKey: ['scout', 'meta'], queryFn: api.scoutMeta, refetchInterval: 30_000 });
   const c = useControl();
   const qc = useQueryClient();

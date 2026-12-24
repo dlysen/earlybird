@@ -2,8 +2,8 @@
 (function () {
   try {
     var d = document.documentElement;
-    var m = localStorage.getItem('lh-theme') || 'dark';
-    var a = localStorage.getItem('lh-accent') || 'teal';
+    var m = localStorage.getItem('eb-theme') || 'dark';
+    var a = localStorage.getItem('eb-accent') || 'amber';
     if (m === 'dark' || (m === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches)) d.classList.add('dark');
     d.setAttribute('data-accent', a);
   } catch (e) {

@@ -7,13 +7,16 @@ import { Link } from 'react-router';
 import { useControl, useHealth } from '../components/Shell';
 import { useUi } from '../components/Ui';
 import { RetrySellButton } from '../components/RetrySellButton';
+import { DemoCard, useDemoLane } from '../components/DemoCard';
 import { TradingControls } from '../components/TradingControls';
 import { WalletBalances } from '../components/WalletBalances';
-import { Badge, Card, EmptyState, Notice, Section, Spinner, Stat, Tabs } from '../components/ui';
+import { Badge, Card, EmptyState, Notice, Section, Spinner, Stat, Tabs, cx } from '../components/ui';
 import { api, controlToken, type Position } from '../lib/api';
 import { TokenLinks } from '../components/TokenLinks';
 import { bscscan, clockTime } from '../lib/format';
 import { Bnb, Pct, ProfileBadge, StatusBadge, exitLabel, holdTime, mult } from '../lib/trading';
+import { MyPositions, WalletGate } from '../wallet/WalletUi';
+import { useRole } from '../wallet/role';
 
 type Book = 'all' | 'live' | 'scout';
 const BOOKS: { key: Book; label: string }[] = [
@@ -23,12 +26,19 @@ const BOOKS: { key: Book; label: string }[] = [
 ];
 const BOOK_SUB: Record<Book, string> = { all: 'all positions', live: 'from the live feed (sniper)', scout: 'Scout tokens' };
 
-export function Positions() {
+function AllPositions() {
   const bnbUsd = useHealth().data?.engine?.bnbUsd;
-  const open = useQuery({ queryKey: ['positions', 'open'], queryFn: () => api.positions('open'), refetchInterval: 15_000 });
-  const recent = useQuery({ queryKey: ['positions', 'all'], queryFn: () => api.positions(undefined, 60), refetchInterval: 30_000 });
+  // demo mode: the same page, fed by its lane instead of the real book (lanes are not streamed, so poll faster)
+  const control = useControl();
+  const demo = useDemoLane();
+  const ready = !control.isPending; // never flash the real book before we know which one to show
+  const open = useQuery({ queryKey: ['positions', 'open', demo], queryFn: () => api.positions('open', 100, 'real', demo), refetchInterval: demo ? 5_000 : 15_000, enabled: ready });
+  const recent = useQuery({ queryKey: ['positions', 'all', demo], queryFn: () => api.positions(undefined, 60, 'real', demo), refetchInterval: demo ? 10_000 : 30_000, enabled: ready });
+  // real money still in the market while demo mode is on: always shown
+  const real = useQuery({ queryKey: ['positions', 'open', 'real'], queryFn: () => api.positions('open'), refetchInterval: 15_000, enabled: !!demo });
+  const realOpen = demo ? (real.data?.positions ?? []).filter((p) => p.mode === 'LIVE') : [];
   const shadow = useQuery({ queryKey: ['positions', 'shadow'], queryFn: () => api.positions(undefined, 40, 'shadow'), refetchInterval: 30_000 });
-  const pnl = useQuery({ queryKey: ['pnl', 24], queryFn: () => api.pnl(24), refetchInterval: 30_000 });
+  const pnl = useQuery({ queryKey: ['pnl', 24, 'book', demo], queryFn: () => api.pnl(24, 'real', demo), refetchInterval: 30_000, enabled: ready });
 
   const [book, setBook] = useState<Book>('all');
   const inBook = (p: Position) => book === 'all' || (book === 'scout') === (p.profile === 'scout');
@@ -40,14 +50,32 @@ export function Positions() {
   return (
     <>
       <Section className="pt-4">
-        <Notice tone="info">PAPER positions are simulated (real taxes, gas and pool math). LIVE positions are real: their sells are signed and sent. Close sells 100% of what is left on the next block.</Notice>
+        <Notice tone="info">
+          {demo
+            ? 'Demo mode: these are simulated trades on real launches (real prices, taxes and gas), not real money. Real fills would often be worse, because a real buy can trigger the dev to pull the liquidity.'
+            : 'PAPER positions are simulated (real taxes, gas and pool math). LIVE positions are real: their sells are signed and sent. Close sells 100% of what is left on the next block.'}
+        </Notice>
       </Section>
       <Section className="pt-3">
-        <div className="grid gap-3 lg:grid-cols-2">
-          <TradingControls book="sniper" />
-          <TradingControls book="scout" />
-        </div>
+        <DemoCard />
+        {!demo && (
+          <div className="grid gap-3 pt-3 lg:grid-cols-2">
+            <TradingControls book="sniper" />
+            <TradingControls book="scout" />
+          </div>
+        )}
       </Section>
+      {realOpen.length > 0 && (
+        <Section className="pt-3">
+          <h2 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-muted">Real positions still open</h2>
+          <PositionList rows={realOpen} bnbUsd={bnbUsd} />
+        </Section>
+      )}
+      {demo && real.isError && (
+        <Section className="pt-3">
+          <Notice tone="danger">Could not check for open real positions: {real.error.message}</Notice>
+        </Section>
+      )}
       <Section className="pt-3">
         <WalletBalances />
       </Section>
@@ -68,22 +96,24 @@ export function Positions() {
         ) : openRows.length === 0 ? (
           <Card>
             <EmptyState icon={<Layers />} title="No open positions">
-              {book === 'scout'
+              {demo && book !== 'scout'
+                ? 'The next simulated buy shows here, usually within minutes.'
+                : book === 'scout'
                 ? 'Buy a Scout token from Watch → Scout tokens. Its position shows here, with its own sell orders.'
                 : 'The paper bot buys launches that pass the Safe or Relaxed rules (LP burned or locked 30+ days, no mint, not a scam template, taxes under 10%). Most launches fail them.'}
             </EmptyState>
           </Card>
         ) : (
-          <PositionList rows={openRows} bnbUsd={bnbUsd} />
+          <PositionList rows={openRows} bnbUsd={bnbUsd} demo={demo} />
         )}
       </Section>
 
       <Section className="pt-6">
         <h2 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-muted">Recently closed</h2>
-        {closed.length === 0 ? <p className="text-[13px] text-muted">None yet.</p> : <PositionList rows={closed} bnbUsd={bnbUsd} />}
+        {closed.length === 0 ? <p className="text-[13px] text-muted">None yet.</p> : <PositionList rows={closed} bnbUsd={bnbUsd} demo={demo} />}
       </Section>
 
-      <Section className="pt-6 pb-8">
+      <Section className={cx('pt-6 pb-8', demo && 'hidden')}>
         <details>
           <summary className="mb-2 cursor-pointer text-[13px] font-semibold uppercase tracking-wide text-muted">
             Shadow lanes ({shadow.data?.positions.filter((p) => p.status === 'open').length ?? 0} open) · not real, what-ifs on skipped launches
@@ -95,7 +125,7 @@ export function Positions() {
   );
 }
 
-function PositionList({ rows, bnbUsd }: { rows: Position[]; bnbUsd: number | undefined }) {
+function PositionList({ rows, bnbUsd, demo = null }: { rows: Position[]; bnbUsd: number | undefined; demo?: string | null }) {
   return (
     <>
       <Card flush className="hidden overflow-x-auto lg:block">
@@ -128,7 +158,8 @@ function PositionList({ rows, bnbUsd }: { rows: Position[]; bnbUsd: number | und
                     </span>
                   </td>
                   <td>
-                    <ProfileBadge profile={p.profile} exitMode={p.exitMode} />
+                    {!(demo && p.profile === demo) && <ProfileBadge profile={p.profile} exitMode={p.exitMode} />}
+                    {demo && <Badge tone="info">DEMO</Badge>}
                     {p.mode === 'LIVE' && <Badge tone="danger">LIVE</Badge>}
                   </td>
                   <td className="text-right">
@@ -142,7 +173,7 @@ function PositionList({ rows, bnbUsd }: { rows: Position[]; bnbUsd: number | und
                       <Pct v={p.pnlPct} />
                     </span>
                   </td>
-                  <td className="num">{p.rungsHit}/2</td>
+                  <td className="num">{p.profile?.startsWith('shadow-') ? p.rungsHit : `${p.rungsHit}/2`}</td>
                   <td>
                     <StatusBadge p={p} />
                   </td>
@@ -166,7 +197,8 @@ function PositionList({ rows, bnbUsd }: { rows: Position[]; bnbUsd: number | und
               <p className="list-title flex items-center gap-2">
                 <span className="font-semibold">{p.symbol ?? p.token.slice(0, 10)}</span>
                 <TokenLinks links={p.links} token={p.token} inLink />
-                <ProfileBadge profile={p.profile} exitMode={p.exitMode} />
+                {!(demo && p.profile === demo) && <ProfileBadge profile={p.profile} exitMode={p.exitMode} />}
+                    {demo && <Badge tone="info">DEMO</Badge>}
                 {p.mode === 'LIVE' && <Badge tone="danger">LIVE</Badge>}
                 <StatusBadge p={p} />
               </p>
@@ -192,6 +224,7 @@ function PositionList({ rows, bnbUsd }: { rows: Position[]; bnbUsd: number | und
  */
 function CloseButton({ p }: { p: Position }) {
   const c = useControl();
+  const demo = useDemoLane();
   const qc = useQueryClient();
   const { toast } = useUi();
   const m = useMutation({
@@ -200,7 +233,7 @@ function CloseButton({ p }: { p: Position }) {
     onError: (e: Error) => toast(`Not closed: ${e.message}`, 'danger'),
     onSettled: () => setTimeout(() => void qc.invalidateQueries({ queryKey: ['positions'] }), 1_500),
   });
-  if (p.status !== 'open' || p.profile?.startsWith('shadow-')) return null;
+  if (p.status !== 'open' || (p.profile?.startsWith('shadow-') && p.profile !== demo)) return null;
   const why = !c.data?.controlEnabled ? 'Control is off on the API' : !controlToken.get() ? 'Save the API token in Settings first' : undefined;
   const name = p.symbol ?? p.token.slice(0, 10);
   const close = (e: MouseEvent) => {
@@ -236,5 +269,18 @@ function TxLinks({ p }: { p: Position }) {
         </button>
       ))}
     </span>
+  );
+}
+
+/** Admin (owner wallet): the whole bot. Everyone else: only their own share, from the contract. */
+export function Positions() {
+  const { isAdmin } = useRole();
+  if (isAdmin) return <AllPositions />;
+  return (
+    <Section className="pt-4 pb-8">
+      <WalletGate title="Your positions" why="Connect your wallet to see your share of each trade the bot opened for you, and exit any of them yourself.">
+        <MyPositions />
+      </WalletGate>
+    </Section>
   );
 }

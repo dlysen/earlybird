@@ -62,6 +62,10 @@ export type Position = {
   entryTrigger?: 'manual' | 'auto';
   /** Scout positions: the owner's own sell orders (time / % gain / price), checked every block. */
   sellOrders?: SellOrder[];
+  /** LIVE: the executor lots this position owns (its exits sell only these) */
+  lotIds?: string[];
+  /** a member buy: the member's wallet */
+  member?: Address;
   /** token decimals (Scout positions), for the USD price of one token */
   decimals?: number;
   /** last pool price of one token in USD (needs decimals and the BNB price; not saved) */
@@ -138,7 +142,8 @@ type Pending = { qty: bigint; reason: ExitReason; detail: string; rungsHit: numb
 
 /** Sells LIVE positions on-chain (LiveExecutor). */
 export type LiveSeller = {
-  sell(a: { token: Address; pair: Address; amount: bigint; minOut: bigint; emergency: boolean; head: bigint }): Promise<Fill>;
+  /** `lotIds`: sell only these lots (this position's), `amount` out of `of` tokens; else every lot of the token */
+  sell(a: { token: Address; pair: Address; amount: bigint; minOut: bigint; emergency: boolean; head: bigint; lotIds?: bigint[]; of?: bigint }): Promise<Fill>;
   sellSlippageBps: number;
   /** Failed attempts (revert / dropped) before the position is marked TRAPPED. */
   maxAttempts: number;
@@ -158,13 +163,15 @@ export type OpenArgs = {
   decimals?: number;
   /** honest paper (risk/poolFlow.ts): assume the LP is pulled this many blocks after the entry */
   pullAfterBlocks?: number;
+  /** a member buy: the member's wallet (their own position, not counted in the Scout open cap) */
+  member?: Address;
 };
 
 const pnlOf = (p: Position) => p.proceedsWei - p.costWei - p.gasWei;
 export const realizedPnlWei = pnlOf;
 
 export class PositionManager {
-  private readonly open = new Map<string, Position>(); // by token
+  private readonly open = new Map<string, Position>(); // by position id: several positions may hold one token (one per lot)
   private readonly pending = new Map<string, Pending>();
   private readonly busy = new Set<string>(); // a sell re-sim is in flight
   private readonly external = new Map<string, string>(); // token → emergency from launch checks
@@ -191,8 +198,18 @@ export class PositionManager {
     return this.open.size;
   }
 
-  holds(token: Address): boolean {
-    return this.open.has(token.toLowerCase());
+  /** Open positions bought for the bot itself (not member buys): the Scout open cap counts these. */
+  get ownCount(): number {
+    let n = 0;
+    for (const p of this.open.values()) if (!p.member) n++;
+    return n;
+  }
+
+  /** Any open position in this token (`own`: only the bot's own, not member buys). */
+  holds(token: Address, own = false): boolean {
+    const t = token.toLowerCase();
+    for (const p of this.open.values()) if (p.token === t && (!own || !p.member)) return true;
+    return false;
   }
 
   list(): Position[] {
@@ -201,7 +218,7 @@ export class PositionManager {
 
   /** Restore an open position after a restart. */
   restore(p: Position): void {
-    this.open.set(p.token.toLowerCase(), p);
+    this.open.set(p.id, p);
   }
 
   /**
@@ -212,17 +229,17 @@ export class PositionManager {
    */
   revive(p: Position, qty: bigint, why: string): string | null {
     if (p.status !== 'trapped') return 'only a TRAPPED position can be retried';
-    if (this.open.has(p.token.toLowerCase())) return 'that token is already held again';
+    if (this.open.has(p.id)) return 'that position is already open';
     if (qty <= 0n) return 'nothing left to sell';
     p.status = 'open';
     p.exitReason = null;
     p.closedAt = null;
     p.prevQuote = null;
     p.qtyOpen = qty;
-    this.open.set(p.token.toLowerCase(), p);
+    this.open.set(p.id, p);
     if (this.cfg.reviveReopens) {
       // Scout: the owner keeps the position; its exit mode and sell orders run again
-      this.lastSim.set(p.token.toLowerCase(), Date.now());
+      this.lastSim.set(p.id, Date.now());
       this.ev.log(`[pos] ${label(p)} RECOVERY: ${why} → reopened`);
       this.ev.onUpdate(p);
       return null;
@@ -267,12 +284,13 @@ export class PositionManager {
       detail: `LIVE ${f.hash.slice(0, 12)}… · buy tax ${(f.buyTaxBps ?? 0) / 100}% · test-sell tax ${(f.sellTaxBps ?? 0) / 100}% · round trip ${(f.roundTripBps ?? 0) / 100}% · ${f.inclusionMs} ms via ${f.firstBuilder ?? '?'}`,
       block: f.block,
       txHash: f.hash,
+      ...(f.lotIds?.length && { lotIds: f.lotIds }),
     });
   }
 
   private create(
     a: OpenArgs,
-    o: { mode: 'PAPER' | 'LIVE'; qty: bigint; costWei: bigint; gasWei: bigint; buyTaxBps: number; sellTaxBps: number; lastMultiple: number; entry: Position['entry']; detail: string; block?: bigint; txHash?: Hex },
+    o: { mode: 'PAPER' | 'LIVE'; qty: bigint; costWei: bigint; gasWei: bigint; buyTaxBps: number; sellTaxBps: number; lastMultiple: number; entry: Position['entry']; detail: string; block?: bigint; txHash?: Hex; lotIds?: bigint[] },
   ): Position {
     const token = a.token.toLowerCase() as Address;
     const sim = { qty: o.qty, buyTaxBps: o.buyTaxBps, sellTaxBps: o.sellTaxBps };
@@ -305,12 +323,14 @@ export class PositionManager {
       mode: o.mode,
       entry: o.entry,
       ...(a.exitMode && { exitMode: a.exitMode }),
+      ...(a.member && { member: a.member.toLowerCase() as Address }),
+      ...(o.lotIds?.length && { lotIds: o.lotIds.map(String) }),
       ...(a.entryTrigger && { entryTrigger: a.entryTrigger }),
       ...(a.decimals !== undefined && { decimals: a.decimals }),
       ...(o.mode === 'PAPER' && a.pullAfterBlocks ? { pullAfter: a.pullAfterBlocks, ...(this.head !== null && { assumedPullAt: this.head + BigInt(a.pullAfterBlocks) }) } : {}),
     };
-    this.open.set(token, p);
-    this.lastSim.set(token, Date.now());
+    this.open.set(p.id, p);
+    this.lastSim.set(p.id, Date.now());
     this.ev.onTrade(p, {
       id: randomUUID(),
       positionId: p.id,
@@ -343,13 +363,13 @@ export class PositionManager {
   manualSell(id: string, pctOpen: number, emergency: boolean, by: string): string | null {
     const p = this.find(id);
     if (!p) return 'no open position with that id';
-    if (!emergency && (this.busy.has(p.token) || this.pending.has(p.token))) return 'an exit is already in progress for this position';
+    if (!emergency && (this.busy.has(p.id) || this.pending.has(p.id))) return 'an exit is already in progress for this position';
     const pctInt = Math.max(1, Math.min(100, Math.round(pctOpen)));
     const qty = emergency || pctInt === 100 ? p.qtyOpen : (p.qtyOpen * BigInt(pctInt)) / 100n;
     if (qty <= 0n) return 'nothing left to sell';
     if (emergency) {
       this.ev.log(`[pos] ${label(p)} MANUAL EMERGENCY by ${by} → sell all next block`);
-      this.pending.set(p.token, { qty, reason: 'emergency', detail: `manual emergency (${by})`, rungsHit: p.rungsHit, multiple: p.lastMultiple });
+      this.pending.set(p.id, { qty, reason: 'emergency', detail: `manual emergency (${by})`, rungsHit: p.rungsHit, multiple: p.lastMultiple });
     } else {
       this.planned(p, { qty, reason: 'manual', detail: `manual ${pctInt}% (${by})`, rungsHit: p.rungsHit, multiple: p.lastMultiple });
     }
@@ -399,7 +419,7 @@ export class PositionManager {
 
   /** External emergency (launch checks saw the LP removed or the pool drained). */
   flag(token: Address, reason: string): void {
-    if (this.open.has(token.toLowerCase())) this.external.set(token.toLowerCase(), reason);
+    if (this.holds(token)) this.external.set(token.toLowerCase(), reason); // every position in the token
   }
 
   private marking = false;
@@ -442,11 +462,11 @@ export class PositionManager {
       this.marks++;
 
       // 1. fill an exit decided on an earlier block
-      const pend = this.pending.get(p.token);
+      const pend = this.pending.get(p.id);
       if (pend && p.mode === 'LIVE') {
         this.liveFill(p, pend, rt, rq, block); // async: books when the receipt lands
       } else if (pend) {
-        this.pending.delete(p.token);
+        this.pending.delete(p.id);
         this.fill(p, pend, rt, rq, block, now);
         if (p.status !== 'open') return;
       }
@@ -454,7 +474,7 @@ export class PositionManager {
       // honest paper: our real buy would have been the pool's first outside buy, and bait pools pull the
       // LP ~35 blocks after one (risk/poolFlow.ts); paper can't trigger that, so it is booked as pulled
       if (p.pullAfter !== undefined && p.assumedPullAt === undefined) p.assumedPullAt = block + BigInt(p.pullAfter);
-      if (p.assumedPullAt !== undefined && block >= p.assumedPullAt && !this.pending.has(p.token)) {
+      if (p.assumedPullAt !== undefined && block >= p.assumedPullAt && !this.pending.has(p.id)) {
         const pend: Pending = { qty: p.qtyOpen, reason: 'emergency', detail: 'LP pull assumed: entered as the first outside buyer (honest paper)', rungsHit: p.rungsHit, multiple: 0 };
         this.book(p, pend, p.qtyOpen, 0n, 0n, block, null, now);
         return;
@@ -476,7 +496,7 @@ export class PositionManager {
           { blockDropPct: this.cfg.blockDropPct, fromEntryPct: this.cfg.fromEntryPct },
         );
       p.prevQuote = rq;
-      if (!this.busy.has(p.token) && !this.liveBusy.has(p.token) && !this.pending.has(p.token)) {
+      if (!this.busy.has(p.id) && !this.liveBusy.has(p.id) && !this.pending.has(p.id)) {
         // manual exit mode: only emergencies; the owner sells by hand
         let orderId: string | undefined;
         let d: ExitDecision = p.exitMode === 'manual' ? (emergency ? decideExit(this.cfg, p, p.lastMultiple, now, emergency) : null) : decideExit(this.cfg, p, p.lastMultiple, now, emergency);
@@ -493,16 +513,16 @@ export class PositionManager {
         if (d && d.reason === 'emergency') {
           this.cfg.probes?.emergency(p, block, d.detail);
           this.ev.log(`[pos] ${label(p)} EMERGENCY: ${d.detail} → sell all next block`);
-          this.pending.set(p.token, { ...d, qty: d.sellQty, multiple: p.lastMultiple });
+          this.pending.set(p.id, { ...d, qty: d.sellQty, multiple: p.lastMultiple });
         } else if (d) {
           this.planned(p, { qty: d.sellQty, reason: d.reason, detail: d.detail, rungsHit: d.rungsHit, multiple: p.lastMultiple, ...(orderId && { orderId }) });
-        } else if (now - (this.lastSim.get(p.token) ?? 0) > (this.cfg.resimMs ?? 60_000)) {
+        } else if (now - (this.lastSim.get(p.id) ?? 0) > (this.cfg.resimMs ?? 60_000)) {
           this.resim(p);
         }
       }
       p.peakMultiple = Math.max(p.peakMultiple, p.lastMultiple);
-      if (now - (this.lastUpdate.get(p.token) ?? 0) > (this.cfg.updateMs ?? 5_000)) {
-        this.lastUpdate.set(p.token, now);
+      if (now - (this.lastUpdate.get(p.id) ?? 0) > (this.cfg.updateMs ?? 5_000)) {
+        this.lastUpdate.set(p.id, now);
         this.ev.onUpdate(p);
       }
     });
@@ -510,7 +530,7 @@ export class PositionManager {
 
   /** Planned exit: re-simulate the sell first; a failing sell = TRAPPED, never a blind retry. */
   private planned(p: Position, pend: Pending): void {
-    this.busy.add(p.token);
+    this.busy.add(p.id);
     void this.sellSim(p, true)
       .then((sim) => {
         if (p.status !== 'open') return;
@@ -526,33 +546,33 @@ export class PositionManager {
         }
         if (sim.ok) {
           p.sellTaxBps = sim.sellTaxBps;
-          this.simFails.delete(p.token);
+          this.simFails.delete(p.id);
         }
-        if (this.pending.get(p.token)?.reason === 'emergency') return; // an emergency came in meanwhile: it wins
+        if (this.pending.get(p.id)?.reason === 'emergency') return; // an emergency came in meanwhile: it wins
         this.ev.log(`[pos] ${label(p)} ${pend.reason} (${pend.detail}) → sell ${pct(pend.qty, p.qty0)}% next block`);
-        this.pending.set(p.token, pend);
+        this.pending.set(p.id, pend);
       })
-      .finally(() => this.busy.delete(p.token));
+      .finally(() => this.busy.delete(p.id));
   }
 
   /** Periodic re-sim: catch a sell tax switched on, or sells blocked, while holding. */
   private resim(p: Position): void {
-    this.busy.add(p.token);
-    this.lastSim.set(p.token, Date.now());
-    void this.sellSim(p, this.simFails.has(p.token))
+    this.busy.add(p.id);
+    this.lastSim.set(p.id, Date.now());
+    void this.sellSim(p, this.simFails.has(p.id))
       .then((sim) => {
         if (p.status !== 'open') return;
         if (!sim.ok) {
           if (sim.stage === 'sell' || sim.stage === 'approve') this.simFailed(p, sim);
           return;
         }
-        this.simFails.delete(p.token);
+        this.simFails.delete(p.id);
         if (sim.sellTaxBps > this.cfg.maxSellTaxBps && sim.sellTaxBps > p.sellTaxBps) {
           this.external.set(p.token, `sell tax rose to ${sim.sellTaxBps / 100}%`);
         }
         p.sellTaxBps = sim.sellTaxBps;
       })
-      .finally(() => this.busy.delete(p.token));
+      .finally(() => this.busy.delete(p.id));
   }
 
   private sellSim(p: Position, fresh = false): Promise<RoundTrip> {
@@ -574,11 +594,11 @@ export class PositionManager {
    * the position is TRAPPED (tokens stay in the executor, the operator is alerted).
    */
   private liveFill(p: Position, pend: Pending, rt: bigint, rq: bigint, block: bigint): void {
-    if (this.liveBusy.has(p.token)) return;
+    if (this.liveBusy.has(p.id)) return;
     if (!this.live) {
       // e.g. restarted with MODE=PAPER while a live position is open: never fake a fill, never trap
-      if (!this.noLiveWarned.has(p.token)) this.ev.log(`[pos] ${label(p)} LIVE exit pending but the engine has no live seller (MODE=PAPER?): sell it manually or restart with MODE=LIVE`);
-      this.noLiveWarned.add(p.token);
+      if (!this.noLiveWarned.has(p.id)) this.ev.log(`[pos] ${label(p)} LIVE exit pending but the engine has no live seller (MODE=PAPER?): sell it manually or restart with MODE=LIVE`);
+      this.noLiveWarned.add(p.id);
       return;
     }
     const all = pend.qty >= p.qtyOpen;
@@ -586,30 +606,30 @@ export class PositionManager {
     const emergency = pend.reason === 'emergency';
     const expected = (v2AmountOut(qty, rt, rq) * BigInt(10_000 - p.sellTaxBps)) / 10_000n;
     const minOut = emergency ? 1n : (expected * BigInt(10_000 - this.live.sellSlippageBps)) / 10_000n || 1n;
-    this.liveBusy.add(p.token);
+    this.liveBusy.add(p.id);
     const sentAt = Date.now();
     this.ev.log(`[pos] ${label(p)} LIVE ${emergency ? 'emergency ' : ''}sell ${all ? 'all' : `${pct(qty, p.qty0)}%`} (${pend.reason}) minOut ${minOut} wei`);
     void this.live
-      .sell({ token: p.token, pair: p.pair, amount: all ? 0n : qty, minOut, emergency, head: block })
+      .sell({ token: p.token, pair: p.pair, amount: all ? 0n : qty, minOut, emergency, head: block, ...(p.lotIds?.length && { lotIds: p.lotIds.map((x) => BigInt(x)), of: p.qtyOpen }) })
       .then((f) => {
         this.ev.onSellAttempt?.({
-          id: randomUUID(), position: p, attempt: (this.liveAttempts.get(p.token) ?? 0) + 1, emergency, reason: pend.reason,
+          id: randomUUID(), position: p, attempt: (this.liveAttempts.get(p.id) ?? 0) + 1, emergency, reason: pend.reason,
           expectedWei: expected, minOut, qty, at: sentAt, fill: f,
         });
         if (p.status !== 'open') return;
         if (f.ok) {
-          this.liveAttempts.delete(p.token);
-          if (this.pending.get(p.token) === pend) this.pending.delete(p.token);
+          this.liveAttempts.delete(p.id);
+          if (this.pending.get(p.id) === pend) this.pending.delete(p.id);
           this.book(p, pend, qty, f.amountOut ?? 0n, f.gasUsed * f.gasPriceWei, f.block, f.hash, Date.now());
           return;
         }
-        const n = (this.liveAttempts.get(p.token) ?? 0) + 1;
-        this.liveAttempts.set(p.token, n);
+        const n = (this.liveAttempts.get(p.id) ?? 0) + 1;
+        this.liveAttempts.set(p.id, n);
         this.ev.log(`[pos] ${label(p)} LIVE sell failed (${n}/${this.live!.maxAttempts}) at ${f.stage}: ${f.error}`);
         if (n >= this.live!.maxAttempts) this.trap(p, `live sell failed ${n}× (${f.stage}: ${f.error})`.slice(0, 150));
       })
       .catch((e: Error) => this.ev.log(`[pos] ${label(p)} LIVE sell error: ${e.message}`))
-      .finally(() => this.liveBusy.delete(p.token));
+      .finally(() => this.liveBusy.delete(p.id));
   }
 
   private book(p: Position, pend: Pending, qty: bigint, got: bigint, gas: bigint, block: bigint, txHash: Hex | null, now: number): void {
@@ -643,14 +663,14 @@ export class PositionManager {
 
   /** A failed sell sim: TRAPPED once `trapAfterFails` fail in a row (true), else counted and logged (false). */
   private simFailed(p: Position, sim: { stage: string; error: string }): boolean {
-    const n = (this.simFails.get(p.token) ?? 0) + 1;
+    const n = (this.simFails.get(p.id) ?? 0) + 1;
     const need = Math.max(1, this.cfg.trapAfterFails ?? 1);
     if (n >= need) {
-      this.simFails.delete(p.token);
+      this.simFails.delete(p.id);
       this.trap(p, `${sim.stage} failed${need > 1 ? ` ${n}x in a row` : ''}: ${sim.error}`);
       return true;
     }
-    this.simFails.set(p.token, n); // the next periodic check (resimMs later) runs a fresh sim, never the shared cached one
+    this.simFails.set(p.id, n); // the next periodic check (resimMs later) runs a fresh sim, never the shared cached one
     this.ev.log(`[pos] ${label(p)} sell check failed (${n}/${need}), not trapped yet: ${sim.stage}: ${sim.error.slice(0, 100)}`);
     return false;
   }
@@ -664,13 +684,13 @@ export class PositionManager {
     p.status = status;
     p.exitReason = reason;
     p.closedAt = Date.now();
-    this.open.delete(p.token);
-    this.pending.delete(p.token);
-    this.external.delete(p.token);
-    this.lastSim.delete(p.token);
-    this.lastUpdate.delete(p.token);
-    this.liveAttempts.delete(p.token);
-    this.simFails.delete(p.token);
+    this.open.delete(p.id);
+    this.pending.delete(p.id);
+    if (!this.holds(p.token)) this.external.delete(p.token); // the token's emergency stays while another position holds it
+    this.lastSim.delete(p.id);
+    this.lastUpdate.delete(p.id);
+    this.liveAttempts.delete(p.id);
+    this.simFails.delete(p.id);
     const pnl = pnlOf(p);
     this.ev.log(`[pos] ${label(p)} ${status.toUpperCase()} pnl ${(Number(pnl) / 1e18).toFixed(6)} BNB (${reason})`);
     this.ev.onUpdate(p);

@@ -23,10 +23,10 @@ export const ACCENTS: Record<Accent, string> = {
   graphite: '#334155',
 };
 export const DEFAULT_MODE: Mode = 'dark';
-export const DEFAULT_ACCENT: Accent = 'teal';
+export const DEFAULT_ACCENT: Accent = 'amber';
 
-const KEY_MODE = 'lh-theme';
-const KEY_ACCENT = 'lh-accent';
+const KEY_MODE = 'eb-theme';
+const KEY_ACCENT = 'eb-accent';
 
 const read = (k: string) => {
   try {

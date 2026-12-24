@@ -1,6 +1,7 @@
 // "Retry sell" for a TRAPPED real-book position: the engine re-checks the pool, the executor's balance
 // (LIVE: can our holder still transfer it?) and a sell sim, then sells everything if it works again.
 // Some launches freeze transfers for minutes and then pump; the engine also retries on its own.
+import { useRole } from '../wallet/role';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react';
 import type { MouseEvent } from 'react';
@@ -8,7 +9,12 @@ import { api, controlToken, type Position } from '../lib/api';
 import { useControl } from './Shell';
 import { useUi } from './Ui';
 
-export function RetrySellButton({ p, className = 'btn btn-ghost btn-xs mt-1.5' }: { p: Position; className?: string }) {
+/** Admin only (bot positions; needs the API token). */
+export function RetrySellButton(props: { p: Position; className?: string }) {
+  return useRole().isAdmin ? <RetrySellButtonInner {...props} /> : null;
+}
+
+function RetrySellButtonInner({ p, className = 'btn btn-ghost btn-xs mt-1.5' }: { p: Position; className?: string }) {
   const c = useControl();
   const qc = useQueryClient();
   const { toast } = useUi();
